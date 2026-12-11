@@ -43,6 +43,22 @@ fn test_kash_disk() {
     assert_eq!(kash_disk(6), Err(TestError::Count(6)));
 }
 
+mod shadowed {
+    // a local item named `kash`, which relative `kash::` paths in the generated code resolved to
+    mod kash {}
+
+    #[::kash::kash(disk)]
+    pub fn shadowed(n: u32) -> Result<u32, super::TestError> {
+        Ok(n)
+    }
+}
+
+#[test]
+fn generated_code_ignores_local_items_named_kash() {
+    assert_eq!(shadowed::shadowed(1), Ok(1));
+    assert_eq!(shadowed::shadowed(1), Ok(1));
+}
+
 mod same_name_a {
     use super::*;
 

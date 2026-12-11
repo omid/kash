@@ -7,7 +7,9 @@ use quote::{ToTokens, quote};
 use std::ops::Deref;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
-use syn::{Expr, FnArg, GenericArgument, Pat, PatType, PathArguments, Signature, Type, parse_str};
+use syn::{
+    Expr, FnArg, GenericArgument, Pat, PatIdent, PatType, PathArguments, Signature, Type, parse_str,
+};
 
 pub(super) fn gen_cache_ident(name: &Option<String>, fn_ident: &Ident) -> Ident {
     let name = name.clone().unwrap_or(fn_ident.to_string()).to_uppercase();
@@ -42,6 +44,32 @@ pub(super) fn gen_function_call(sig: &Signature, in_impl: bool) -> TokenStream {
 /// `.await`, if `is_async`
 pub(super) fn gen_await(is_async: bool) -> TokenStream {
     if is_async { quote!(.await) } else { quote!() }
+}
+
+/// The signature of the generated functions, which pass the arguments on and key by them: an
+/// argument the original binds with `_`, `ref x` or `x @ pat` gets a plain name to do that by
+pub(super) fn bind_args(sig: &Signature) -> Signature {
+    let mut sig = sig.clone();
+    for (i, arg) in sig.inputs.iter_mut().enumerate() {
+        let FnArg::Typed(arg) = arg else { continue };
+        match &mut *arg.pat {
+            Pat::Wild(_) => {
+                *arg.pat = Pat::Ident(PatIdent {
+                    attrs: Vec::new(),
+                    by_ref: None,
+                    mutability: None,
+                    ident: Ident::new(&format!("kash_arg{i}"), proc_macro2::Span::call_site()),
+                    subpat: None,
+                });
+            }
+            Pat::Ident(ident) => {
+                ident.by_ref = None;
+                ident.subpat = None;
+            }
+            _ => {}
+        }
+    }
+    sig
 }
 
 pub(super) fn parse_expr(expr: &str, what: &str) -> Expr {
@@ -82,9 +110,7 @@ pub(super) fn make_cache_key_type(
     input_names: &Vec<TokenStream>,
 ) -> (TokenStream, TokenStream) {
     if let Some(key) = key {
-        let key_ty =
-            dereference_type(parse_str::<Type>(&key.ty).expect("unable to parse a cache key type"));
-
+        let key_ty = parse_str::<Type>(&key.ty).expect("unable to parse a cache key type");
         let key_expr = parse_str::<Expr>(&key.expr).expect("unable to parse key expr");
 
         (quote! {#key_ty}, quote! {#key_expr})

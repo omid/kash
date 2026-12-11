@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Store errors no longer fail `disk` and `redis` cached functions: a failed read is a cache miss, and a failed write still returns the computed value. So their error types no longer need `From<DiskCacheError>` or `From<RedisCacheError>`.
 - The static of a sync `disk` or `redis` cache is a `kash::RetryLazy` instead of a `once_cell::sync::Lazy`, and no longer derefs to the cache: its `get()` returns the cache, or the error creating it failed with, e.g. `KASH_SLEEP_SECS.get()?.remove(&2)`.
 - The `async` feature enables `tokio`, for the cell that holds an async cache.
+- A custom `key` type of a memory cache is used as written, as `disk` and `redis` caches do. It used to drop a leading `&`, so `&'static str` became `str` and didn't compile; if you wrote `&T` to mean `T`, write `T`.
 
 ### Fixed
 
@@ -48,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `#[kash(disk)]` on an `async fn` did not compile without the `tokio` feature, which only `redis_tokio` enabled.
 - A `disk` or `redis` cache that couldn't be created, e.g. because redis was down on the first call or another process had the disk cache open, made the cached function panic, and on every later call until the process restarted. The function now runs uncached, and the next call tries to create the cache again.
 - Two `#[kash(disk)]` functions of the same name in different modules opened the same disk cache, so the second one panicked; two `#[kash(redis)]` ones shared their keys, so one could return the other's values.
+- The code generated for `disk` and `redis` caches used relative `kash::` paths, so a local item named `kash` broke it.
+- Function arguments bound by `_`, `ref x` or `x @ pattern` did not compile.
+- `disk` and `redis` caches of functions returning another wrapper than `Result`, like `Option<T>`, got type errors in the generated code instead of the clear "must return `Result`" error.
+- A method taking `self` without `in_impl` got errors about the generated code; it now gets "methods taking `self` need `in_impl`".
 
 ### Removed
 

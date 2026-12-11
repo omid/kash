@@ -1,32 +1,40 @@
 #![allow(clippy::expect_used)]
 use crate::IOKash;
 use directories::BaseDirs;
+use redb::{
+    Database, Durability, ReadableDatabase, ReadableTable, StorageError, Table, TableDefinition,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sled::Db;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 use thiserror::Error;
 
 pub struct DiskCacheBuilder<K, V> {
     seconds: Option<u64>,
     sync_to_disk_on_cache_change: bool,
+    flush_every_ms: Option<u64>,
     dir: Option<PathBuf>,
     cache_name: String,
-    connection_config: Option<sled::Config>,
+    connection_config: Option<redb::Builder>,
     _phantom: PhantomData<(K, V)>,
 }
 
 #[derive(Error, Debug)]
 pub enum DiskCacheBuildError {
     #[error("Storage connection error")]
-    ConnectionError(#[from] sled::Error),
+    ConnectionError(#[from] redb::Error),
 }
 
 static DISK_FILE_PREFIX: &str = "kash_disk_cache";
-const DISK_FILE_VERSION: u64 = 1;
+// 2 is a redb file; 1 was a sled directory
+const DISK_FILE_VERSION: u64 = 2;
+const TABLE: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("kash");
+
+type KashTable<'txn> = Table<'txn, &'static str, &'static [u8]>;
 
 impl<K, V> DiskCacheBuilder<K, V>
 where
@@ -39,6 +47,7 @@ where
         Self {
             seconds: None,
             sync_to_disk_on_cache_change: false,
+            flush_every_ms: Some(500),
             dir: None,
             cache_name: cache_name.to_string(),
             connection_config: None,
@@ -60,40 +69,44 @@ where
         self
     }
 
-    /// Specify whether the cache should sync to disk on each cache change.
-    /// [sled] flushes every [`sled::Config::flush_every_ms`] which has a default value.
-    /// In some use cases, the default value may not be quick enough,
-    /// or a user may want to reduce the flush rate / turn off auto-flushing to reduce IO (and only flush on cache changes).
-    /// (see [`DiskCacheBuilder::set_connection_config`] for more control over the sled connection)
+    /// Specify whether each cache change is written to disk at once, which makes every change
+    /// wait for the disk. Otherwise, see [`DiskCacheBuilder::set_flush_every_ms`].
     #[must_use]
     pub fn set_sync_to_disk_on_cache_change(mut self, sync_to_disk_on_cache_change: bool) -> Self {
         self.sync_to_disk_on_cache_change = sync_to_disk_on_cache_change;
         self
     }
 
-    /// Specify the [`sled::Config`] to use for the connection to the disk cache.
+    /// Specify how often, in milliseconds, cache changes are written to disk. Default `Some(500)`.
     ///
-    /// ### Note
+    /// A change is written to disk at once when the last write to disk was this long ago. The
+    /// changes in between are written with the next such change, or when the cache is dropped. So
+    /// a crash, or the exit of a process that never drops the cache (like the static of a
+    /// `#[kash(disk)]` function), loses the changes of up to this long.
     ///
-    /// Don't use [`sled::Config::path`] as any value set here will be overwritten by either
-    /// the path specified in [`DiskCacheBuilder::set_disk_directory`], or the default value calculated by [`DiskCacheBuilder`].
+    /// With `None`, changes are only written when the cache is dropped, or with
+    /// [`DiskCacheBuilder::set_sync_to_disk_on_cache_change`].
+    #[must_use]
+    pub fn set_flush_every_ms(mut self, flush_every_ms: Option<u64>) -> Self {
+        self.flush_every_ms = flush_every_ms;
+        self
+    }
+
+    /// Specify the [`redb::Builder`] that opens the disk cache, e.g. to set the size of its
+    /// in-memory cache.
     ///
-    /// ### Example Use Case
-    /// By default [sled] automatically syncs to disk at a frequency specified in [`sled::Config::flush_every_ms`].
-    /// A user may want to reduce IO by setting a lower flush frequency, or by setting [`sled::Config::flush_every_ms`] to [None].
-    /// Also see [`DiskCacheBuilder::set_sync_to_disk_on_cache_change`] which allows for syncing to disk on each cache change.
     /// ```rust
     /// use kash::stores::{DiskCacheBuilder, DiskCache};
     ///
-    /// let config = sled::Config::new().flush_every_ms(None);
+    /// let mut config = redb::Builder::new();
+    /// config.set_cache_size(16 * 1024 * 1024);
     /// let cache: DiskCache<String, String> = DiskCacheBuilder::new("my-cache")
     ///     .set_connection_config(config)
-    ///     .set_sync_to_disk_on_cache_change(true)
     ///     .build()
     ///     .unwrap();
     /// ```
     #[must_use]
-    pub fn set_connection_config(mut self, config: sled::Config) -> Self {
+    pub fn set_connection_config(mut self, config: redb::Builder) -> Self {
         self.connection_config = Some(config);
         self
     }
@@ -118,28 +131,41 @@ where
     pub fn build(self) -> Result<DiskCache<K, V>, DiskCacheBuildError> {
         let dir = self.dir.unwrap_or_else(|| Self::default_disk_dir());
         let path = dir.join(format!("{}_v{}", self.cache_name, DISK_FILE_VERSION));
-        let connection = match self.connection_config {
-            Some(config) => config.path(path.clone()).open()?,
-            None => sled::open(path.clone())?,
-        };
+        let config = self.connection_config.unwrap_or_else(redb::Builder::new);
+        let connection = open(&dir, &path, &config)?;
 
         Ok(DiskCache {
             seconds: self.seconds,
             sync_to_disk_on_cache_change: self.sync_to_disk_on_cache_change,
+            flush_every: self.flush_every_ms.map(Duration::from_millis),
             path,
             connection,
+            last_sync: Mutex::new(Instant::now()),
             _phantom: self._phantom,
         })
     }
+}
+
+/// Opens the database, and creates its directory and table if they're missing
+fn open(dir: &Path, path: &Path, config: &redb::Builder) -> Result<Database, redb::Error> {
+    std::fs::create_dir_all(dir)?;
+    let db = config.create(path)?;
+    let tx = db.begin_write()?;
+    tx.open_table(TABLE)?;
+    tx.commit()?;
+    Ok(db)
 }
 
 /// Cache store backed by disk
 pub struct DiskCache<K, V> {
     pub(super) seconds: Option<u64>,
     sync_to_disk_on_cache_change: bool,
+    flush_every: Option<Duration>,
     #[allow(unused)]
     path: PathBuf,
-    connection: Db,
+    connection: Database,
+    /// When a change was last written to disk
+    last_sync: Mutex<Instant>,
     _phantom: PhantomData<(K, V)>,
 }
 
@@ -157,29 +183,55 @@ where
 
     pub fn remove_expired_entries(&self) -> Result<(), DiskCacheError> {
         let now = SystemTime::now();
-
-        for (key, value) in self.connection.iter().flatten() {
-            if live_value::<V>(self.seconds, now, &value).is_none() {
-                self.connection.remove(key)?;
-            }
-        }
-
-        if self.sync_to_disk_on_cache_change {
-            self.connection.flush()?;
-        }
-        Ok(())
+        Ok(self.write(|table| {
+            table.retain(|_, data| live_value::<V>(self.seconds, now, data).is_some())
+        })?)
     }
 
-    /// Provide access to the underlying [Db] connection
-    /// This is useful for i.e., manually flushing the cache to disk.
+    /// Provide access to the underlying [`Database`]
     #[must_use]
-    pub fn connection(&self) -> &Db {
+    pub fn connection(&self) -> &Database {
         &self.connection
     }
 
-    /// Provide mutable access to the underlying [Db] connection
-    pub fn connection_mut(&mut self) -> &mut Db {
+    /// Provide mutable access to the underlying [`Database`], e.g. to compact it
+    pub fn connection_mut(&mut self) -> &mut Database {
         &mut self.connection
+    }
+
+    fn read(&self, key: &str) -> Result<Option<Vec<u8>>, redb::Error> {
+        let table = self.connection.begin_read()?.open_table(TABLE)?;
+        Ok(table.get(key)?.map(|data| data.value().to_vec()))
+    }
+
+    /// Runs `change` in a write transaction, see [`DiskCacheBuilder::set_sync_to_disk_on_cache_change`]
+    /// for when it's written to disk
+    fn write<T>(
+        &self,
+        change: impl FnOnce(&mut KashTable<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, redb::Error> {
+        let mut tx = self.connection.begin_write()?;
+        tx.set_durability(self.durability())?;
+        let result = change(&mut tx.open_table(TABLE)?)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn durability(&self) -> Durability {
+        let mut last_sync = self
+            .last_sync
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.sync_to_disk_on_cache_change
+            || self
+                .flush_every
+                .is_some_and(|every| last_sync.elapsed() >= every)
+        {
+            *last_sync = Instant::now();
+            Durability::Immediate
+        } else {
+            Durability::None
+        }
     }
 }
 
@@ -199,7 +251,7 @@ fn live_value<V: DeserializeOwned>(
 #[derive(Error, Debug)]
 pub enum DiskCacheError {
     #[error("Storage error")]
-    StorageError(#[from] sled::Error),
+    StorageError(#[from] redb::Error),
     #[error("Error serializing cached value")]
     CacheSerializationError(#[from] rmp_serde::encode::Error),
 }
@@ -228,15 +280,21 @@ where
 
     fn get(&self, k: &K) -> Result<Option<V>, DiskCacheError> {
         let key = k.to_string();
-        let Some(data) = self.connection.get(&key)? else {
+        let Some(data) = self.read(&key)? else {
             return Ok(None);
         };
         let value = live_value(self.seconds, SystemTime::now(), &data);
         if value.is_none() {
             // drop the dead value, unless a concurrent `set` replaced it meanwhile
-            let _ = self
-                .connection
-                .compare_and_swap(&key, Some(&data), None::<&[u8]>)?;
+            self.write(|table| {
+                if table
+                    .get(key.as_str())?
+                    .is_some_and(|now| now.value() == data)
+                {
+                    table.remove(key.as_str())?;
+                }
+                Ok(())
+            })?;
         }
         Ok(value)
     }
@@ -244,41 +302,24 @@ where
     fn set(&self, k: K, v: V) -> Result<Option<V>, DiskCacheError> {
         let key = k.to_string();
         let value = rmp_serde::to_vec(&KashDiskValue::new(v))?;
-
-        let result = self
-            .connection
-            .insert(key, value)?
-            .and_then(|data| live_value(self.seconds, SystemTime::now(), &data));
-
-        if self.sync_to_disk_on_cache_change {
-            self.connection.flush()?;
-        }
-
-        Ok(result)
+        let now = SystemTime::now();
+        Ok(self.write(|table| {
+            let old = table.insert(key.as_str(), value.as_slice())?;
+            Ok(old.and_then(|data| live_value(self.seconds, now, data.value())))
+        })?)
     }
 
     fn remove(&self, k: &K) -> Result<Option<V>, DiskCacheError> {
         let key = k.to_string();
-        let result = self
-            .connection
-            .remove(key)?
-            .and_then(|data| live_value(self.seconds, SystemTime::now(), &data));
-
-        if self.sync_to_disk_on_cache_change {
-            self.connection.flush()?;
-        }
-
-        Ok(result)
+        let now = SystemTime::now();
+        Ok(self.write(|table| {
+            let old = table.remove(key.as_str())?;
+            Ok(old.and_then(|data| live_value(self.seconds, now, data.value())))
+        })?)
     }
 
     fn clear(&self) -> Result<(), DiskCacheError> {
-        self.connection.clear()?;
-
-        if self.sync_to_disk_on_cache_change {
-            self.connection.flush()?;
-        }
-
-        Ok(())
+        Ok(self.write(|table| table.retain(|_, _| false))?)
     }
 
     fn ttl(&self) -> Option<u64> {
@@ -557,7 +598,7 @@ mod test_DiskCache {
         );
 
         // remove the cache dir to clean up the test as we're not using a temp dir
-        std::fs::remove_dir_all(cache.path).expect("error in clean up removing the cache dir");
+        std::fs::remove_file(cache.path).expect("error in clean up removing the cache file");
     }
 
     fn cache_in(tmp_dir: &TempDir, ttl: Option<u64>) -> DiskCache<u32, u32> {
@@ -570,6 +611,23 @@ mod test_DiskCache {
         .unwrap()
     }
 
+    /// Stores `bytes` as they are, bypassing `set`
+    fn insert_raw(cache: &DiskCache<u32, u32>, key: &str, bytes: &[u8]) {
+        cache
+            .write(|table| table.insert(key, bytes).map(drop))
+            .unwrap();
+    }
+
+    fn contains(cache: &DiskCache<u32, u32>, key: &str) -> bool {
+        cache.read(key).unwrap().is_some()
+    }
+
+    /// Writes all changes so far to disk, through the public redb API
+    fn flush(cache: &DiskCache<u32, u32>) {
+        let tx = cache.connection().begin_write().unwrap();
+        tx.commit().expect("error flushing cache");
+    }
+
     /// Stores a value as if it was set long ago, so any ttl has expired
     fn insert_old(cache: &DiskCache<u32, u32>, key: u32, value: u32) {
         let old = KashDiskValue {
@@ -577,7 +635,7 @@ mod test_DiskCache {
             created_at: std::time::UNIX_EPOCH,
         };
         let bytes = rmp_serde::to_vec(&old).unwrap();
-        cache.connection().insert(key.to_string(), bytes).unwrap();
+        insert_raw(cache, &key.to_string(), &bytes);
     }
 
     /// Bytes that are not a `KashDiskValue<u32>`: random garbage, and a valid value of another type
@@ -596,11 +654,11 @@ mod test_DiskCache {
                 let cache = cache_in(&tmp_dir, ttl);
                 let key = TEST_KEY.to_string();
 
-                cache.connection().insert(&key, bytes.clone()).unwrap();
+                insert_raw(&cache, &key, &bytes);
                 assert_that!(cache.get(&TEST_KEY), ok(none()), "get, ttl {ttl:?}");
-                assert_that!(cache.connection().contains_key(&key), ok(eq(&false)));
+                assert_that!(contains(&cache, &key), eq(false));
 
-                cache.connection().insert(&key, bytes.clone()).unwrap();
+                insert_raw(&cache, &key, &bytes);
                 assert_that!(
                     cache.set(TEST_KEY, TEST_VAL),
                     ok(none()),
@@ -608,9 +666,9 @@ mod test_DiskCache {
                 );
                 assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
 
-                cache.connection().insert(&key, bytes).unwrap();
+                insert_raw(&cache, &key, &bytes);
                 assert_that!(cache.remove(&TEST_KEY), ok(none()), "remove, ttl {ttl:?}");
-                assert_that!(cache.connection().contains_key(&key), ok(eq(&false)));
+                assert_that!(contains(&cache, &key), eq(false));
             }
         }
     }
@@ -669,9 +727,8 @@ mod test_DiskCache {
 
             cache.remove_expired_entries().unwrap();
 
-            let raw = cache.connection();
-            assert_that!(raw.contains_key(TEST_KEY.to_string()), ok(eq(&false)));
-            assert_that!(raw.contains_key(TEST_KEY_1.to_string()), ok(eq(&true)));
+            assert_that!(contains(&cache, &TEST_KEY.to_string()), eq(false));
+            assert_that!(contains(&cache, &TEST_KEY_1.to_string()), eq(true));
             assert_that!(cache.get(&TEST_KEY_1), ok(some(eq(&TEST_VAL_1))));
         }
     }
@@ -682,9 +739,9 @@ mod test_DiskCache {
         let cache = cache_in(&tmp_dir, None);
         cache.set(TEST_KEY, TEST_VAL).unwrap();
         for bytes in undecodable() {
-            cache.connection().insert("bad", bytes).unwrap();
+            insert_raw(&cache, "bad", &bytes);
             cache.remove_expired_entries().unwrap();
-            assert_that!(cache.connection().contains_key("bad"), ok(eq(&false)));
+            assert_that!(contains(&cache, "bad"), eq(false));
         }
         assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
     }
@@ -700,12 +757,51 @@ mod test_DiskCache {
     #[googletest::test]
     fn values_survive_reopening_the_cache() {
         let tmp_dir = temp_dir!();
-        let mut cache = cache_in(&tmp_dir, None);
+        let cache = cache_in(&tmp_dir, None);
         cache.set(TEST_KEY, TEST_VAL).unwrap();
-        cache.connection_mut().flush().unwrap();
+        flush(&cache);
         drop(cache);
 
         let cache = cache_in(&tmp_dir, None);
+        assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
+    }
+
+    #[googletest::test]
+    fn pending_changes_are_written_to_disk_when_the_cache_is_dropped() {
+        let tmp_dir = temp_dir!();
+        let cache = cache_in(&tmp_dir, None);
+        cache.set(TEST_KEY, TEST_VAL).unwrap();
+        cache.set(TEST_KEY_1, TEST_VAL_1).unwrap();
+        drop(cache);
+
+        let cache = cache_in(&tmp_dir, None);
+        assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
+        assert_that!(cache.get(&TEST_KEY_1), ok(some(eq(&TEST_VAL_1))));
+    }
+
+    #[googletest::test]
+    fn connection_config_and_the_connection_are_used() {
+        let tmp_dir = temp_dir!();
+        let mut config = redb::Builder::new();
+        config.set_cache_size(1 << 20);
+        let mut cache: DiskCache<u32, u32> = DiskCache::new("test-cache")
+            .set_disk_directory(tmp_dir.path())
+            .set_connection_config(config)
+            .build()
+            .unwrap();
+        cache.set(TEST_KEY, TEST_VAL).unwrap();
+
+        let table = cache.connection().begin_read().unwrap().open_table(TABLE);
+        assert_that!(
+            redb::ReadableTableMetadata::len(&table.unwrap()),
+            ok(eq(&1))
+        );
+        assert_that!(
+            cache
+                .connection_mut()
+                .compact(redb::CompactionMode::Balanced),
+            ok(anything())
+        );
         assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
     }
 
@@ -738,16 +834,13 @@ mod test_DiskCache {
                     .set_disk_directory(original_cache_tmp_dir.path())
                     .set_sync_to_disk_on_cache_change(set_sync_to_disk_on_cache_change) // WHAT'S BEING TESTED
                     // NOTE: disabling automatic flushing, so that we only test the flushing of cache_set
-                    .set_connection_config(sled::Config::new().flush_every_ms(None))
+                    .set_flush_every_ms(None)
                     .build()
                     .unwrap();
 
                 // flush the cache to disk before any cache setting, so that when we create the recovered cache
                 // it has something to recover from, even if set_cache doesn't write to disk as we'd like.
-                cache
-                    .connection
-                    .flush()
-                    .expect("error flushing cache before any cache setting");
+                flush(&cache);
 
                 run_on_original_cache(&cache);
 
@@ -758,8 +851,6 @@ mod test_DiskCache {
                     &cache,
                     copied_cache_tmp_dir.path(),
                 );
-
-                assert_that!(recovered_cache.connection.was_recovered(), eq(true));
 
                 run_on_recovered_cache(&recovered_cache);
             }
@@ -798,7 +889,7 @@ mod test_DiskCache {
                                 .expect("error setting cache in assemble stage");
 
                             // manually flush the cache so that we only test cache_remove
-                            cache.connection.flush().expect("error flushing cache");
+                            flush(cache);
 
                             cache
                                 .remove(&TEST_KEY)
@@ -825,7 +916,7 @@ mod test_DiskCache {
                                 .expect("error setting cache in assemble stage");
 
                             // manually flush the cache so that we only test cache_clear
-                            cache.connection.flush().expect("error flushing cache");
+                            flush(cache);
 
                             cache
                                 .clear()
@@ -915,7 +1006,7 @@ mod test_DiskCache {
                 }
             }
 
-            fn clone_cache_to_new_location_no_flushing(
+            pub(super) fn clone_cache_to_new_location_no_flushing(
                 cache_name: &str,
                 cache: &DiskCache<u32, u32>,
                 new_location: &Path,
@@ -927,6 +1018,80 @@ mod test_DiskCache {
                     .set_disk_directory(new_location)
                     .build()
                     .expect("error building cache from copied files")
+            }
+        }
+
+        mod with_auto_flushing {
+            use super::super::*;
+            use super::when_no_auto_flushing::clone_cache_to_new_location_no_flushing;
+
+            const CACHE_NAME: &str = "test-cache";
+            const A_MINUTE: Duration = Duration::from_secs(60);
+
+            fn cache_flushing_every(
+                tmp_dir: &TempDir,
+                flush_every_ms: Option<u64>,
+            ) -> DiskCache<u32, u32> {
+                DiskCache::new(CACHE_NAME)
+                    .set_disk_directory(tmp_dir.path())
+                    .set_flush_every_ms(flush_every_ms)
+                    .build()
+                    .unwrap()
+            }
+
+            /// Makes the last write to disk look `ago` old
+            fn last_write_to_disk_was(cache: &DiskCache<u32, u32>, ago: Duration) {
+                *cache.last_sync.lock().unwrap() = Instant::now().checked_sub(ago).unwrap();
+            }
+
+            #[googletest::test]
+            fn writes_changes_with_the_first_change_after_flush_every_ms() {
+                let tmp_dir = temp_dir!();
+                let copied_cache_tmp_dir = temp_dir!(no_exist);
+                let cache = cache_flushing_every(&tmp_dir, Some(60_000));
+
+                // within a minute of the last write to disk, so not written
+                cache.set(TEST_KEY, TEST_VAL).unwrap();
+                last_write_to_disk_was(&cache, A_MINUTE);
+                // written to disk, with the change before it
+                cache.set(TEST_KEY_1, TEST_VAL_1).unwrap();
+                // within a minute of that write, so not written
+                cache.remove(&TEST_KEY).unwrap();
+
+                let recovered_cache = clone_cache_to_new_location_no_flushing(
+                    CACHE_NAME,
+                    &cache,
+                    copied_cache_tmp_dir.path(),
+                );
+                assert_that!(recovered_cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
+                assert_that!(recovered_cache.get(&TEST_KEY_1), ok(some(eq(&TEST_VAL_1))));
+            }
+
+            #[googletest::test]
+            fn none_never_writes_changes_however_long_ago_the_last_write_was() {
+                let tmp_dir = temp_dir!();
+                let copied_cache_tmp_dir = temp_dir!(no_exist);
+                let cache = cache_flushing_every(&tmp_dir, None);
+
+                last_write_to_disk_was(&cache, A_MINUTE);
+                cache.set(TEST_KEY, TEST_VAL).unwrap();
+
+                let recovered_cache = clone_cache_to_new_location_no_flushing(
+                    CACHE_NAME,
+                    &cache,
+                    copied_cache_tmp_dir.path(),
+                );
+                assert_that!(recovered_cache.get(&TEST_KEY), ok(none()));
+            }
+
+            #[googletest::test]
+            fn defaults_to_500ms() {
+                let tmp_dir = temp_dir!();
+                let cache: DiskCache<u32, u32> = DiskCache::new(CACHE_NAME)
+                    .set_disk_directory(tmp_dir.path())
+                    .build()
+                    .unwrap();
+                assert_that!(cache.flush_every, some(eq(Duration::from_millis(500))));
             }
         }
     }

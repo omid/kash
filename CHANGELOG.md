@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Faster `#[kash]` functions: the generated code builds the key once, and returns disk and redis hits without a clone.
 - Redis `clear()` scans 1000 keys per round trip instead of redis' default of 10.
 - `make ci` runs the tests once, through `make coverage`.
+- The disk store uses `redb` instead of `sled` 0.34, which pulls in two unmaintained crates (`instant` and `fxhash`). A disk cache is now one file, `{NAME}_v2`, so caches written by older versions are not read; their `{NAME}_v1` directories can be deleted.
+  - `DiskCache::connection()` and `connection_mut()` return a `redb::Database`.
+  - `DiskCacheBuilder::set_connection_config` and `#[kash(disk(connection_config = ...))]` take a `redb::Builder` instead of a `sled::Config`.
+  - `DiskCacheBuildError::ConnectionError` and `DiskCacheError::StorageError` wrap a `redb::Error`.
+  - sled's `flush_every_ms` is now `DiskCacheBuilder::set_flush_every_ms` and `#[kash(disk(flush_every_ms = "Some(1000)"))]`, with the same default of 500ms. A change is written to disk at once when the last write to disk was that long ago, otherwise with the next such change or when the cache is dropped; sled wrote on a background timer.
 
 ### Fixed
 
@@ -35,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A redis ttl of `0` failed every `set`; the value now expires at once, like in the other stores.
 - Functions taking `&str`, `&[T]` or other borrowed unsized types did not compile; they are now keyed by the owned type, e.g. `String` and `Vec<T>`.
 - The docs listed an `ahash` feature that does not exist.
+- `DiskCache::remove_expired_entries` could delete a value that a concurrent `set` had just refreshed, and skipped entries it failed to read.
 
 ### Removed
 

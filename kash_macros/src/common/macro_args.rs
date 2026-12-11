@@ -51,6 +51,7 @@ pub struct RedisArgs {
 pub struct DiskArgs {
     pub connection_config: Option<String>,
     pub sync_to_disk_on_cache_change: bool,
+    pub flush_every_ms: Option<String>,
     pub dir: Option<String>,
 }
 

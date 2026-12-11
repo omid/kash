@@ -61,7 +61,9 @@ fn test_kash_disk_cache_create() {
 /// Just calling the macro with `connection_config` to test, it doesn't break with an expected string
 /// for `connection_config`.
 /// There are no simple tests to test this here
-#[kash(disk(connection_config = r#"sled::Config::new().flush_every_ms(None)"#))]
+#[kash(disk(
+    connection_config = r#"{ let mut config = redb::Builder::new(); config.set_cache_size(1 << 20); config }"#
+))]
 fn kash_disk_connection_config(n: u32) -> Result<u32, TestError> {
     if n < 5 {
         Ok(n)
@@ -78,6 +80,31 @@ fn kash_disk_sync_to_disk_on_cache_change(n: u32) -> Result<u32, TestError> {
         Ok(n)
     } else {
         Err(TestError::Count(n))
+    }
+}
+
+/// Just calling the macro with `flush_every_ms` to test it doesn't break with an expected value
+#[kash(disk(flush_every_ms = "Some(1000)"))]
+fn kash_disk_flush_every_ms(n: u32) -> Result<u32, TestError> {
+    if n < 5 {
+        Ok(n)
+    } else {
+        Err(TestError::Count(n))
+    }
+}
+
+#[test]
+fn disk_cache_options_build_a_working_cache() {
+    for _ in 0..2 {
+        assert_eq!(kash_disk_connection_config(1), Ok(1));
+        assert_eq!(kash_disk_connection_config(5), Err(TestError::Count(5)));
+        assert_eq!(kash_disk_flush_every_ms(1), Ok(1));
+        assert_eq!(kash_disk_flush_every_ms(5), Err(TestError::Count(5)));
+        assert_eq!(kash_disk_sync_to_disk_on_cache_change(1), Ok(1));
+        assert_eq!(
+            kash_disk_sync_to_disk_on_cache_change(5),
+            Err(TestError::Count(5))
+        );
     }
 }
 
@@ -200,7 +227,7 @@ mod counted {
     #[test]
     fn dir_is_used() {
         assert_eq!(disk_in_dir(1), Ok(1));
-        assert!(std::path::Path::new("target/kash-disk-tests/DISK_IN_DIR_v1").is_dir());
+        assert!(std::path::Path::new("target/kash-disk-tests/DISK_IN_DIR_v2").is_file());
     }
 
     struct Offset(u32);

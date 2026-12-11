@@ -36,11 +36,14 @@ use syn::{ItemFn, parse_macro_input};
 ///     separator at the end of the prefix, like ":" in the example above.
 /// - `disk`: (optional) Store cached values on disk.
 ///   - `dir`: (optional, string) Specify directory of `disk` cache
-///   - `sync_to_disk_on_cache_change`: (optional) Specify whether to synchronize the cache to disk each
-///     time the cache changes.
-///   - `connection_config`: (optional, string expr) Specify an expression which returns a `sled::Config`
-///     to give more control over the connection to the `disk` cache, i.e., useful for controlling the rate at which the cache syncs to disk.
-///     See the docs of `kash::stores::DiskCacheBuilder::connection_config` for more info.
+///   - `sync_to_disk_on_cache_change`: (optional) Specify whether to write each change to disk at once.
+///   - `flush_every_ms`: (optional, string expr) An `Option<u64>` of how often, in milliseconds, changes are
+///     written to disk otherwise. Default `Some(500)`. With `None`, they're only written with
+///     `sync_to_disk_on_cache_change`, as the cache of a `#[kash]` function is never dropped.
+///     See the docs of `kash::stores::DiskCacheBuilder::set_flush_every_ms` for more info.
+///   - `connection_config`: (optional, string expr) Specify an expression which returns a `redb::Builder`
+///     to give more control over the `disk` cache, e.g. the size of its in-memory cache.
+///     See the docs of `kash::stores::DiskCacheBuilder::set_connection_config` for more info.
 ///
 /// # Note
 ///

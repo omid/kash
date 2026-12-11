@@ -22,6 +22,13 @@ pub(crate) fn kash(input: &ItemFn, args: &MacroArgs) -> proc_macro::TokenStream 
 fn gen_create(args: &MacroArgs, cache_ident: &Ident) -> TokenStream {
     let disk = args.disk.as_ref().expect("We are in the disk section");
     let cache_name = cache_ident.to_string();
+    // the module path keeps same-named functions of different modules apart; `.` is valid in
+    // file names everywhere, `:` isn't
+    let cache_name = if args.name.is_some() {
+        quote!(#cache_name)
+    } else {
+        quote!(&concat!(module_path!(), "::", #cache_name).replace("::", "."))
+    };
     let sync = disk.sync_to_disk_on_cache_change;
     let ttl = args.ttl.as_deref().map(|ttl| {
         let ttl = parse_expr(ttl, "ttl");

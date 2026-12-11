@@ -36,6 +36,35 @@ fn kash_redis(n: u32) -> Result<u32, TestError> {
     }
 }
 
+mod same_name_a {
+    use super::*;
+
+    #[kash(redis)]
+    pub fn same_name(n: u32) -> Result<u32, TestError> {
+        Ok(n)
+    }
+}
+
+mod same_name_b {
+    use super::*;
+
+    #[kash(redis)]
+    pub fn same_name(n: u32) -> Result<u32, TestError> {
+        Ok(n + 100)
+    }
+}
+
+#[test]
+fn same_named_functions_of_different_modules_have_their_own_cache() {
+    use kash::IOKash;
+    same_name_a::SAME_NAME.get().unwrap().clear().unwrap();
+    same_name_b::SAME_NAME.get().unwrap().clear().unwrap();
+    for _ in 0..2 {
+        assert_eq!(same_name_a::same_name(1), Ok(1));
+        assert_eq!(same_name_b::same_name(1), Ok(101));
+    }
+}
+
 static WRONG_TYPE_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[kash(redis(prefix_block = "{ \"__kash_redis_proc_macro_test_fn_wrong_type:\" }"))]

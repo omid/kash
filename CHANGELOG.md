@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Set MSRV to 1.100
 - Upgrade `redis` to 1.8, `darling` to 0.24 and `syn` to 3. The `redis_tokio` feature no longer enables `redis/tls`; it still enables `redis/tokio-native-tls-comp`
-- The default redis key prefix is now `FN_NAME:` instead of `FN_NAME`, so `fn a` with key `15` no longer shares a key with `fn a1` with key `5`. Keys cached by older versions are not reused.
+- A `disk` or `redis` cache without a `name` is named by the module path of its function too, e.g. `my_crate.db.LOAD_v2` on disk and `kash:my_crate::db::LOAD:` in redis, so same-named functions of different modules no longer share a cache. The default redis key prefix also ends with a `:` now, so `fn a` with key `15` no longer shares a key with `fn a1` with key `5`. Methods of the same name in `impl` blocks of one module still share a cache, unless they get different `name`s. Keys cached by older versions are not reused.
 - A stored value that can't be decoded (e.g. after the value type changed) is now a cache miss in disk and redis caches, instead of an error on every call. `DiskCache::remove_expired_entries` removes such values too.
 - `disk` and `redis` caches of functions with more than one argument now ask for a `key` in a clear compile error, instead of failing on a missing `Display`/`ToString` for the argument tuple.
 - Document that the default key of `in_impl` methods leaves `self` out.
@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DiskCache::remove_expired_entries` could delete a value that a concurrent `set` had just refreshed, and skipped entries it failed to read.
 - `#[kash(disk)]` on an `async fn` did not compile without the `tokio` feature, which only `redis_tokio` enabled.
 - A `disk` or `redis` cache that couldn't be created, e.g. because redis was down on the first call or another process had the disk cache open, made the cached function panic, and on every later call until the process restarted. The function now runs uncached, and the next call tries to create the cache again.
+- Two `#[kash(disk)]` functions of the same name in different modules opened the same disk cache, so the second one panicked; two `#[kash(redis)]` ones shared their keys, so one could return the other's values.
 
 ### Removed
 

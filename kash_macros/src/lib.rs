@@ -14,7 +14,10 @@ use syn::{ItemFn, parse_macro_input};
 ///
 /// # Attributes
 ///
-/// - `name`: (optional, string) Specify the name for the generated cache. Defaults to CONSTANT_CASE name of the function
+/// - `name`: (optional, string) Specify the name for the generated cache. Defaults to CONSTANT_CASE name of the function.
+///   A `disk` or `redis` cache without a `name` is named by the function's module path too, e.g. `my_crate::db::LOAD`,
+///   so same-named functions of different modules don't share it. Methods of the same name in `impl` blocks of
+///   one module do, unless you give them different `name`s.
 /// - `size`: (optional, string) Specify to keep the number of entries in the cache. Default to unbounded.
 /// - `eviction_policy`: (optional, string) Specify the eviction policy, valid options are "lfu" (Least Frequently Used) and "lru" (Least Recently Used). Defaults to "lfu".
 /// - `ttl`: (optional, string) Specify a cache TTL in seconds. Defaults to unlimited amount of time.
@@ -30,12 +33,11 @@ use syn::{ItemFn, parse_macro_input};
 /// - `redis`: (optional) Store cached values in Redis.
 ///   - `prefix_block`: (optional, string expr) specify an expression used to create the string used as a
 ///     prefix for all cache keys of this function, e.g. `prefix_block = r#"{ "my_prefix:" }"#`.
-///     When not specified, the cache prefix will be constructed from the name of the function. This
-///     could result in unexpected conflicts between kash-functions of the same name, be sure to specify a
-///     `prefix_block` if you have multiple kash-functions with the same name. And consider using a unique
-///     separator at the end of the prefix, like ":" in the example above.
+///     When not specified, the prefix is the cache's name and a `:`, e.g. `my_crate::db::LOAD:`, see `name`.
+///     Consider using a unique separator at the end of the prefix, like ":" in the example above.
 /// - `disk`: (optional) Store cached values on disk.
-///   - `dir`: (optional, string) Specify directory of `disk` cache
+///   - `dir`: (optional, string) Specify directory of `disk` cache. The cache is the file `{name}_v2` in it, with
+///     the `::` of the name as `.`, e.g. `my_crate.db.LOAD_v2`.
 ///   - `sync_to_disk_on_cache_change`: (optional) Specify whether to write each change to disk at once.
 ///   - `flush_every_ms`: (optional, string expr) An `Option<u64>` of how often, in milliseconds, a background
 ///     thread writes changes to disk otherwise. Default `Some(500)`. With `None`, they're only written with

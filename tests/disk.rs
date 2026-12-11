@@ -43,6 +43,32 @@ fn test_kash_disk() {
     assert_eq!(kash_disk(6), Err(TestError::Count(6)));
 }
 
+mod same_name_a {
+    use super::*;
+
+    #[kash(disk)]
+    pub fn same_name(n: u32) -> Result<u32, TestError> {
+        Ok(n)
+    }
+}
+
+mod same_name_b {
+    use super::*;
+
+    #[kash(disk)]
+    pub fn same_name(n: u32) -> Result<String, TestError> {
+        Ok(format!("b{n}"))
+    }
+}
+
+#[test]
+fn same_named_functions_of_different_modules_have_their_own_cache() {
+    for _ in 0..2 {
+        assert_eq!(same_name_a::same_name(1), Ok(1));
+        assert_eq!(same_name_b::same_name(1), Ok("b1".to_string()));
+    }
+}
+
 /// A value the disk store fails to save
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 struct Unserializable(u32);
@@ -278,7 +304,9 @@ mod counted {
     #[test]
     fn dir_is_used() {
         assert_eq!(disk_in_dir(1), Ok(1));
-        assert!(std::path::Path::new("target/kash-disk-tests/DISK_IN_DIR_v2").is_file());
+        assert!(
+            std::path::Path::new("target/kash-disk-tests/disk.counted.DISK_IN_DIR_v2").is_file()
+        );
     }
 
     struct Offset(u32);

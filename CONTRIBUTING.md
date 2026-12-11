@@ -9,6 +9,8 @@ Thanks for contributing!
 - [Rust toolchain](https://www.rust-lang.org/en-US/install.html)
 - [`cargo-rdme`](https://crates.io/crates/cargo-rdme) (`cargo install
   cargo-rdme`)
+- [`cargo-llvm-cov`](https://crates.io/crates/cargo-llvm-cov) (`cargo install
+  cargo-llvm-cov`), for `make coverage`, which `make ci` runs
 - [GNU Make](https://www.gnu.org/software/make/)
 - [Docker](https://www.docker.com/) or another Docker-compatible container
   engine

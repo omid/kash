@@ -28,6 +28,9 @@ KASH_REDIS_EXAMPLES = redis \
 # multiple cargo versions installed on your machine
 CARGO_COMMAND         = cargo
 
+# `coverage` fails when line coverage drops below this percentage
+COVERAGE_MIN_LINES    = 90
+
 # Compiler program and flags used to generate README.md
 README_CC             = $(CARGO_COMMAND) rdme
 
@@ -54,7 +57,7 @@ export RUST_BACKTRACE                 = 1
 ################################################################################
 # GitHub Actions goal. Run this to test your changes before submitting your final
 # pull request
-ci: check_ci tests examples
+ci: check_ci coverage examples
 
 ################################################################################
 # Runs all examples
@@ -81,12 +84,15 @@ tests: docker/redis
 	$(CARGO_COMMAND) test --all-features -- --nocapture
 
 ################################################################################
-# Measures test coverage with `cargo-llvm-cov`. Prints a summary and writes an
-# HTML report to target/llvm-cov/html. NOTE: Depends on `docker/redis`
+# Runs all `kash` tests, measuring coverage with `cargo-llvm-cov` and failing
+# below `COVERAGE_MIN_LINES`. Prints a summary and writes an HTML report to
+# target/llvm-cov/html. NOTE: Depends on `docker/redis`
 coverage: docker/redis
 	@echo [$@]: Measuring test coverage...
-	$(CARGO_COMMAND) llvm-cov --all-features
+	$(CARGO_COMMAND) llvm-cov --all-features --fail-under-lines $(COVERAGE_MIN_LINES)
 	$(CARGO_COMMAND) llvm-cov report --html
+	@# llvm-cov skips doc tests on stable
+	$(CARGO_COMMAND) test --doc --all-features
 
 ################################################################################
 # Starts a Redis server using `DOCKER_COMMAND`

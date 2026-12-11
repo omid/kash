@@ -124,7 +124,7 @@ fmt:
 
 ################################################################################
 # Runs all checks
-check_ci: check/fmt check/readme check/clippy
+check_ci: check/fmt check/readme check/clippy check/audit
 check: check_ci check/deps
 
 # Checks if `kash` crate is well formatted
@@ -142,6 +142,12 @@ check/readme:
 check/clippy:
 	@echo [$@]: Running clippy...
 	$(CARGO_COMMAND) clippy --all-features --all-targets --examples --tests
+
+# Checks the dependencies against the RustSec advisory database. Fails on
+# vulnerable, unmaintained, unsound and yanked crates
+check/audit:
+	@echo [$@]: Auditing dependencies...
+	$(CARGO_COMMAND) audit --deny warnings
 
 check/deps:
 	@echo [$@]: Checking dependencies...

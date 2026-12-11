@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `unset_ttl` for `RedisCache` and `AsyncRedisCache`; it was a no-op before.
 - `make coverage` target. `make ci`, and so CI, fails when line coverage is below 90%.
 - `disk` and `redis` caches for functions without arguments.
+- `make check/audit` checks the dependencies against the RustSec advisory database. `make ci`, and so CI, fails on vulnerable, unmaintained, unsound and yanked crates.
 
 ### Changed
 

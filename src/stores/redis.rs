@@ -251,15 +251,22 @@ where
 
     fn clear(&self) -> Result<(), RedisCacheError> {
         use redis::Commands;
+        refuse_to_clear_everything(&self.combined_prefix)?;
         let mut conn = self.pool.get()?;
 
-        let keys = conn
-            .scan_options::<String>(scan_options(&self.combined_prefix))?
-            .collect::<Result<Vec<_>, _>>()?;
-        if !keys.is_empty() {
-            conn.del::<_, usize>(keys)?;
+        // delete each batch as it's found, so the keys never sit in memory, or in one DEL, at once
+        let mut cursor = 0;
+        loop {
+            let (next, keys): (u64, Vec<String>) =
+                scan(cursor, &self.combined_prefix).query(&mut *conn)?;
+            if !keys.is_empty() {
+                conn.del::<_, usize>(keys)?;
+            }
+            if next == 0 {
+                return Ok(());
+            }
+            cursor = next;
         }
-        Ok(())
     }
 
     fn ttl(&self) -> Option<u64> {
@@ -279,7 +286,8 @@ where
 mod async_redis {
     use super::{
         DeserializeOwned, Display, PhantomData, RedisCacheBuildError, RedisCacheError, Serialize,
-        combined_prefix, decode, resolve_connection_string, scan_options, set_val,
+        combined_prefix, decode, refuse_to_clear_everything, resolve_connection_string, scan,
+        set_val,
     };
     use crate::IOKashAsync;
 
@@ -359,10 +367,8 @@ mod async_redis {
         pub async fn build(self) -> Result<AsyncRedisCache<K, V>, RedisCacheBuildError> {
             let connection_string = self.connection_string()?;
             let client = redis::Client::open(connection_string.as_str())?;
-            // a multiplexed connection is shared by all futures; the manager also reconnects
-            #[cfg(not(feature = "redis_connection_manager"))]
-            let connection = client.get_multiplexed_async_connection().await?;
-            #[cfg(feature = "redis_connection_manager")]
+            // shared by all futures, and unlike a plain multiplexed connection, reconnects when the
+            // connection drops, e.g. on a redis restart
             let connection = redis::aio::ConnectionManager::new(client).await?;
 
             Ok(AsyncRedisCache {
@@ -378,15 +384,11 @@ mod async_redis {
     /// Cache store backed by redis
     ///
     /// Values have a ttl applied and enforced by redis.
-    /// Uses a `redis::aio::MultiplexedConnection` or `redis::aio::ConnectionManager`
-    /// under the hood depending on if feature `redis_connection_manager` is used or not.
+    /// Uses a `redis::aio::ConnectionManager` under the hood, which reconnects when the connection drops.
     pub struct AsyncRedisCache<K, V> {
         pub(super) seconds: Option<u64>,
         combined_prefix: String,
         connection_string: String,
-        #[cfg(not(feature = "redis_connection_manager"))]
-        connection: redis::aio::MultiplexedConnection,
-        #[cfg(feature = "redis_connection_manager")]
         connection: redis::aio::ConnectionManager,
         _phantom: PhantomData<(K, V)>,
     }
@@ -460,21 +462,24 @@ mod async_redis {
         }
 
         async fn clear(&self) -> Result<(), RedisCacheError> {
-            use futures_util::TryStreamExt;
             use redis::AsyncCommands;
-
+            refuse_to_clear_everything(&self.combined_prefix)?;
             let mut conn = self.connection.clone();
 
-            let keys = conn
-                .scan_options::<String>(scan_options(&self.combined_prefix))
-                .await?
-                .try_collect::<Vec<_>>()
-                .await?;
-            if !keys.is_empty() {
-                conn.del::<_, usize>(keys).await?;
+            // delete each batch as it's found, so the keys never sit in memory, or in one DEL, at once
+            let mut cursor = 0;
+            loop {
+                let (next, keys): (u64, Vec<String>) = scan(cursor, &self.combined_prefix)
+                    .query_async(&mut conn)
+                    .await?;
+                if !keys.is_empty() {
+                    conn.del::<_, usize>(keys).await?;
+                }
+                if next == 0 {
+                    return Ok(());
+                }
+                cursor = next;
             }
-
-            Ok(())
         }
 
         /// Return the ttl of cached values (time to eviction)
@@ -551,6 +556,60 @@ mod async_redis {
             c.clear().await.unwrap();
             c.clear().await.unwrap();
             assert!(c.get(&1).await.unwrap().is_none());
+        }
+
+        #[tokio::test]
+        async fn clear_deletes_more_keys_than_one_scan_returns() {
+            let c: AsyncRedisCache<u32, u32> = cache("clear-many", None).await;
+            for i in 0..2500 {
+                c.set(i, i).await.unwrap();
+            }
+            c.clear().await.unwrap();
+            let pattern = super::super::scan_pattern(&c.combined_prefix);
+            let left: Vec<String> = redis::Commands::keys(&mut raw_conn(), pattern).unwrap();
+            assert!(left.is_empty(), "{} keys left", left.len());
+        }
+
+        #[tokio::test]
+        async fn clear_refuses_an_empty_namespace_and_prefix() {
+            let other: AsyncRedisCache<u32, u32> = cache("clear-refused", None).await;
+            other.set(1, 1).await.unwrap();
+            let everything: AsyncRedisCache<u32, u32> = AsyncRedisCache::new("", None)
+                .set_namespace("")
+                .build()
+                .await
+                .unwrap();
+            assert!(everything.clear().await.is_err());
+            assert_eq!(other.get(&1).await.unwrap(), Some(1));
+        }
+
+        #[tokio::test]
+        async fn reconnects_when_the_connection_drops() {
+            let c: AsyncRedisCache<u32, u32> = cache("reconnects", None).await;
+            c.set(1, 1).await.unwrap();
+            let id: i64 = redis::cmd("CLIENT")
+                .arg("ID")
+                .query_async(&mut c.connection.clone())
+                .await
+                .unwrap();
+            let _: () = redis::cmd("CLIENT")
+                .arg("KILL")
+                .arg("ID")
+                .arg(id)
+                .query(&mut raw_conn())
+                .unwrap();
+
+            // the call that finds the connection dropped may fail; the ones after it must not
+            let mut reconnected = false;
+            for _ in 0..50 {
+                if c.get(&1).await.is_ok() {
+                    reconnected = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(reconnected);
+            assert_eq!(c.get(&1).await.unwrap(), Some(1));
         }
 
         #[tokio::test]
@@ -694,11 +753,26 @@ fn combined_prefix(namespace: Option<&str>, prefix: &str) -> String {
     format!("{}{prefix}", namespace.unwrap_or(DEFAULT_NAMESPACE))
 }
 
-/// SCAN for all keys under `prefix`, many per round trip
-fn scan_options(prefix: &str) -> redis::ScanOptions {
-    redis::ScanOptions::default()
-        .with_pattern(scan_pattern(prefix))
-        .with_count(1000)
+/// One SCAN round trip for keys under `prefix`, 1000 per trip instead of redis' default of 10
+fn scan(cursor: u64, prefix: &str) -> redis::Cmd {
+    let mut cmd = redis::cmd("SCAN");
+    cmd.arg(cursor)
+        .arg("MATCH")
+        .arg(scan_pattern(prefix))
+        .arg("COUNT")
+        .arg(1000);
+    cmd
+}
+
+/// Clearing an empty prefix would delete every key of the database, kash's or not
+fn refuse_to_clear_everything(prefix: &str) -> Result<(), redis::RedisError> {
+    if prefix.is_empty() {
+        return Err(redis::RedisError::from((
+            redis::ErrorKind::Client,
+            "refusing to clear a cache with an empty namespace and prefix, which would delete every key",
+        )));
+    }
+    Ok(())
 }
 
 // SCAN's MATCH is a glob, so glob characters in the prefix must match literally
@@ -822,6 +896,28 @@ mod tests {
         c.clear().unwrap();
         c.clear().unwrap();
         assert!(c.get(&1).unwrap().is_none());
+    }
+
+    #[test]
+    fn clear_deletes_more_keys_than_one_scan_returns() {
+        let c: RedisCache<u32, u32> = cache("clear-many", None);
+        for i in 0..2500 {
+            c.set(i, i).unwrap();
+        }
+        c.clear().unwrap();
+        let left: Vec<String> =
+            redis::Commands::keys(&mut raw_conn(), scan_pattern(&c.combined_prefix)).unwrap();
+        assert!(left.is_empty(), "{} keys left", left.len());
+    }
+
+    #[test]
+    fn clear_refuses_an_empty_namespace_and_prefix() {
+        let other: RedisCache<u32, u32> = cache("clear-refused", None);
+        other.set(1, 1).unwrap();
+        let everything: RedisCache<u32, u32> =
+            RedisCache::new("", None).set_namespace("").build().unwrap();
+        assert!(everything.clear().is_err());
+        assert_eq!(other.get(&1).unwrap(), Some(1));
     }
 
     #[test]

@@ -124,46 +124,25 @@ where
     ///
     /// Will return `RedisCacheBuildError::MissingConnectionString` if connection string is not set
     pub fn connection_string(&self) -> Result<String, RedisCacheBuildError> {
-        match self.connection_string {
-            Some(ref s) => Ok(s.clone()),
-            None => {
-                std::env::var(ENV_KEY).map_err(|e| RedisCacheBuildError::MissingConnectionString {
-                    env_key: ENV_KEY.to_string(),
-                    error: e,
-                })
-            }
-        }
+        resolve_connection_string(self.connection_string.as_ref())
     }
 
-    fn create_pool(&self) -> Result<r2d2::Pool<redis::Client>, RedisCacheBuildError> {
-        let s = self.connection_string()?;
-        let client: redis::Client = redis::Client::open(s)?;
-        // some pool-builder defaults are set when the builder is initialized
-        // so we can't overwrite any values with Nones...
-        let pool_builder = r2d2::Pool::builder();
-        let pool_builder = if let Some(max_size) = self.pool_max_size {
-            pool_builder.max_size(max_size)
-        } else {
-            pool_builder
-        };
-        let pool_builder = if let Some(min_idle) = self.pool_min_idle {
-            pool_builder.min_idle(Some(min_idle))
-        } else {
-            pool_builder
-        };
-        let pool_builder = if let Some(max_lifetime) = self.pool_max_lifetime {
-            pool_builder.max_lifetime(Some(max_lifetime))
-        } else {
-            pool_builder
-        };
-        let pool_builder = if let Some(idle_timeout) = self.pool_idle_timeout {
-            pool_builder.idle_timeout(Some(idle_timeout))
-        } else {
-            pool_builder
-        };
-
-        let pool: r2d2::Pool<redis::Client> = pool_builder.build(client)?;
-        Ok(pool)
+    fn create_pool(&self, cs: &str) -> Result<r2d2::Pool<redis::Client>, RedisCacheBuildError> {
+        // only override what was set, as the pool builder starts from non-`None` defaults
+        let mut pool_builder = r2d2::Pool::builder();
+        if let Some(max_size) = self.pool_max_size {
+            pool_builder = pool_builder.max_size(max_size);
+        }
+        if let Some(min_idle) = self.pool_min_idle {
+            pool_builder = pool_builder.min_idle(Some(min_idle));
+        }
+        if let Some(max_lifetime) = self.pool_max_lifetime {
+            pool_builder = pool_builder.max_lifetime(Some(max_lifetime));
+        }
+        if let Some(idle_timeout) = self.pool_idle_timeout {
+            pool_builder = pool_builder.idle_timeout(Some(idle_timeout));
+        }
+        Ok(pool_builder.build(redis::Client::open(cs)?)?)
     }
 
     /// The last step in building a `RedisCache` is to call `build()`
@@ -172,17 +151,12 @@ where
     ///
     /// Will return a `RedisCacheBuildError`, depending on the error
     pub fn build(self) -> Result<RedisCache<K, V>, RedisCacheBuildError> {
-        let combined_prefix = format!(
-            "{}{}",
-            self.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
-            self.prefix
-        );
-
+        let connection_string = self.connection_string()?;
         Ok(RedisCache {
             seconds: self.seconds,
-            connection_string: self.connection_string()?,
-            pool: self.create_pool()?,
-            combined_prefix,
+            pool: self.create_pool(&connection_string)?,
+            combined_prefix: combined_prefix(self.namespace.as_deref(), &self.prefix),
+            connection_string,
             _phantom: PhantomData,
         })
     }
@@ -229,8 +203,6 @@ pub enum RedisCacheError {
     RedisCacheError(#[from] redis::RedisError),
     #[error("redis pool error")]
     PoolError(#[from] r2d2::Error),
-    #[error("Error deserializing cached value")]
-    CacheDeserializationError(#[from] rmp_serde::decode::Error),
     #[error("Error serializing cached value")]
     CacheSerializationError(#[from] rmp_serde::encode::Error),
 }
@@ -282,7 +254,7 @@ where
         let mut conn = self.pool.get()?;
 
         let keys = conn
-            .scan_match::<_, String>(scan_pattern(&self.combined_prefix))?
+            .scan_options::<String>(scan_options(&self.combined_prefix))?
             .collect::<Result<Vec<_>, _>>()?;
         if !keys.is_empty() {
             conn.del::<_, usize>(keys)?;
@@ -295,9 +267,7 @@ where
     }
 
     fn set_ttl(&mut self, seconds: u64) -> Option<u64> {
-        let old = self.seconds;
-        self.seconds = Some(seconds);
-        old
+        self.seconds.replace(seconds)
     }
 
     fn unset_ttl(&mut self) -> Option<u64> {
@@ -308,8 +278,8 @@ where
 #[cfg(all(feature = "async", feature = "redis_tokio"))]
 mod async_redis {
     use super::{
-        DEFAULT_NAMESPACE, DeserializeOwned, Display, ENV_KEY, PhantomData, RedisCacheBuildError,
-        RedisCacheError, Serialize, decode, scan_pattern, set_val,
+        DeserializeOwned, Display, PhantomData, RedisCacheBuildError, RedisCacheError, Serialize,
+        combined_prefix, decode, resolve_connection_string, scan_options, set_val,
     };
     use crate::IOKashAsync;
 
@@ -378,40 +348,7 @@ mod async_redis {
         ///
         /// Will return `RedisCacheBuildError::MissingConnectionString` if connection string is not set
         pub fn connection_string(&self) -> Result<String, RedisCacheBuildError> {
-            match self.connection_string {
-                Some(ref s) => Ok(s.clone()),
-                None => std::env::var(ENV_KEY).map_err(|e| {
-                    RedisCacheBuildError::MissingConnectionString {
-                        env_key: ENV_KEY.to_string(),
-                        error: e,
-                    }
-                }),
-            }
-        }
-
-        /// Create a multiplexed redis connection. This is a single connection that can
-        /// be used asynchronously by multiple futures.
-        #[cfg(not(feature = "redis_connection_manager"))]
-        async fn create_multiplexed_connection(
-            &self,
-        ) -> Result<redis::aio::MultiplexedConnection, RedisCacheBuildError> {
-            let s = self.connection_string()?;
-            let client = redis::Client::open(s)?;
-            let conn = client.get_multiplexed_async_connection().await?;
-            Ok(conn)
-        }
-
-        /// Create a multiplexed connection wrapped in a manager. The manager provides access
-        /// to a multiplexed connection and will automatically reconnect to the server when
-        /// necessary.
-        #[cfg(feature = "redis_connection_manager")]
-        async fn create_connection_manager(
-            &self,
-        ) -> Result<redis::aio::ConnectionManager, RedisCacheBuildError> {
-            let s = self.connection_string()?;
-            let client = redis::Client::open(s)?;
-            let conn = redis::aio::ConnectionManager::new(client).await?;
-            Ok(conn)
+            resolve_connection_string(self.connection_string.as_ref())
         }
 
         /// The last step in building a `RedisCache` is to call `build()`
@@ -420,20 +357,19 @@ mod async_redis {
         ///
         /// Will return a `RedisCacheBuildError`, depending on the error
         pub async fn build(self) -> Result<AsyncRedisCache<K, V>, RedisCacheBuildError> {
-            let combined_prefix = format!(
-                "{}{}",
-                self.namespace.as_deref().unwrap_or(DEFAULT_NAMESPACE),
-                self.prefix
-            );
+            let connection_string = self.connection_string()?;
+            let client = redis::Client::open(connection_string.as_str())?;
+            // a multiplexed connection is shared by all futures; the manager also reconnects
+            #[cfg(not(feature = "redis_connection_manager"))]
+            let connection = client.get_multiplexed_async_connection().await?;
+            #[cfg(feature = "redis_connection_manager")]
+            let connection = redis::aio::ConnectionManager::new(client).await?;
 
             Ok(AsyncRedisCache {
                 seconds: self.seconds,
-                connection_string: self.connection_string()?,
-                #[cfg(not(feature = "redis_connection_manager"))]
-                connection: self.create_multiplexed_connection().await?,
-                #[cfg(feature = "redis_connection_manager")]
-                connection: self.create_connection_manager().await?,
-                combined_prefix,
+                connection,
+                combined_prefix: combined_prefix(self.namespace.as_deref(), &self.prefix),
+                connection_string,
                 _phantom: PhantomData,
             })
         }
@@ -530,7 +466,7 @@ mod async_redis {
             let mut conn = self.connection.clone();
 
             let keys = conn
-                .scan_match::<_, String>(scan_pattern(&self.combined_prefix))
+                .scan_options::<String>(scan_options(&self.combined_prefix))
                 .await?
                 .try_collect::<Vec<_>>()
                 .await?;
@@ -548,9 +484,7 @@ mod async_redis {
 
         /// Set the ttl of cached values, returns the old value
         fn set_ttl(&mut self, seconds: u64) -> Option<u64> {
-            let old = self.seconds;
-            self.seconds = Some(seconds);
-            old
+            self.seconds.replace(seconds)
         }
 
         /// Remove the ttl of cached values, returns the old value
@@ -562,16 +496,11 @@ mod async_redis {
     #[allow(clippy::unwrap_used)]
     #[cfg(test)]
     mod tests {
+        use super::super::ENV_KEY;
+        use super::super::tests::{now_millis, raw_conn};
         use super::*;
         use std::thread::sleep;
         use std::time::Duration;
-
-        fn now_millis() -> u128 {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis()
-        }
 
         #[tokio::test]
         async fn test_async_redis_cache() {
@@ -673,7 +602,8 @@ mod async_redis {
             assert_eq!(c.unset_ttl(), None);
 
             c.set(1, 10).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let ttl: i64 = redis::Commands::ttl(&mut raw_conn(), c.generate_key(1)).unwrap();
+            assert_eq!(ttl, -1, "stored without an expiry");
             assert_eq!(c.get(&1).await.unwrap(), Some(10));
             c.clear().await.unwrap();
         }
@@ -718,8 +648,7 @@ mod async_redis {
 
             c.set(7, 70).await.unwrap();
             let key = format!("{ts}:async-ns:pre:7");
-            let mut raw = redis::Client::open(cs).unwrap().get_connection().unwrap();
-            let ttl: i64 = redis::Commands::ttl(&mut raw, &key).unwrap();
+            let ttl: i64 = redis::Commands::ttl(&mut raw_conn(), &key).unwrap();
             assert!((1..=60).contains(&ttl), "ttl was {ttl}");
             c.clear().await.unwrap();
         }
@@ -749,6 +678,29 @@ fn set_val(seconds: Option<u64>, pipe: &mut Pipeline, key: String, val: &[u8]) {
     };
 }
 
+fn resolve_connection_string(cs: Option<&String>) -> Result<String, RedisCacheBuildError> {
+    cs.cloned().map_or_else(
+        || {
+            std::env::var(ENV_KEY).map_err(|error| RedisCacheBuildError::MissingConnectionString {
+                env_key: ENV_KEY.to_string(),
+                error,
+            })
+        },
+        Ok,
+    )
+}
+
+fn combined_prefix(namespace: Option<&str>, prefix: &str) -> String {
+    format!("{}{prefix}", namespace.unwrap_or(DEFAULT_NAMESPACE))
+}
+
+/// SCAN for all keys under `prefix`, many per round trip
+fn scan_options(prefix: &str) -> redis::ScanOptions {
+    redis::ScanOptions::default()
+        .with_pattern(scan_pattern(prefix))
+        .with_count(1000)
+}
+
 // SCAN's MATCH is a glob, so glob characters in the prefix must match literally
 fn scan_pattern(prefix: &str) -> String {
     let mut pattern = String::new();
@@ -775,7 +727,7 @@ mod tests {
 
     use super::*;
 
-    fn now_millis() -> u128 {
+    pub(super) fn now_millis() -> u128 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -855,7 +807,7 @@ mod tests {
             .unwrap()
     }
 
-    fn raw_conn() -> redis::Connection {
+    pub(super) fn raw_conn() -> redis::Connection {
         redis::Client::open(std::env::var(ENV_KEY).unwrap())
             .unwrap()
             .get_connection()
@@ -923,7 +875,8 @@ mod tests {
         assert_eq!(c.unset_ttl(), None);
 
         c.set(1, 10).unwrap();
-        sleep(Duration::from_millis(1500));
+        let ttl: i64 = redis::Commands::ttl(&mut raw_conn(), c.generate_key(1)).unwrap();
+        assert_eq!(ttl, -1, "stored without an expiry");
         assert_eq!(c.get(&1).unwrap(), Some(10));
         c.clear().unwrap();
     }

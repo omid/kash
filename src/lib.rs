@@ -154,15 +154,11 @@ pub use stores::{DiskCache, DiskCacheError};
 pub use stores::{RedisCache, RedisCacheError};
 
 pub mod stores;
-#[doc(hidden)]
-pub use instant;
 
 #[cfg(feature = "tokio")]
 #[doc(hidden)]
 pub mod async_sync {
-    pub use tokio::sync::Mutex;
     pub use tokio::sync::OnceCell;
-    pub use tokio::sync::RwLock;
 }
 
 /// Cache operations on an io-connected store

@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Document that the default key of `in_impl` methods leaves `self` out.
 - Faster disk cache hits: `get` decodes the value once and no longer writes it back.
 - Faster `#[kash]` functions: the generated code builds the key once, and returns disk and redis hits without a clone.
-- Redis `clear()` scans 1000 keys per round trip instead of redis' default of 10.
+- Redis `clear()` scans 1000 keys per round trip instead of redis' default of 10, and deletes them batch by batch as it scans, instead of collecting them all for one `DEL`, which blocked redis on big caches.
 - `make ci` runs the tests once, through `make coverage`.
 - The disk store uses `redb` instead of `sled` 0.34, which pulls in two unmaintained crates (`instant` and `fxhash`). A disk cache is now one file, `{NAME}_v2`, so caches written by older versions are not read; their `{NAME}_v1` directories can be deleted.
   - `DiskCache::connection()` and `connection_mut()` return a `redb::Database`.
@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The static of a sync `disk` or `redis` cache is a `kash::RetryLazy` instead of a `once_cell::sync::Lazy`, and no longer derefs to the cache: its `get()` returns the cache, or the error creating it failed with, e.g. `KASH_SLEEP_SECS.get()?.remove(&2)`.
 - The `async` feature enables `tokio`, for the cell that holds an async cache.
 - A custom `key` type of a memory cache is used as written, as `disk` and `redis` caches do. It used to drop a leading `&`, so `&'static str` became `str` and didn't compile; if you wrote `&T` to mean `T`, write `T`.
+- Async redis caches always use the `ConnectionManager` of `redis`, which reconnects when the connection drops: `redis_tokio` enables `redis/connection-manager`, and `redis_connection_manager` is only kept for compatibility.
 
 ### Fixed
 
@@ -53,12 +54,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Function arguments bound by `_`, `ref x` or `x @ pattern` did not compile.
 - `disk` and `redis` caches of functions returning another wrapper than `Result`, like `Option<T>`, got type errors in the generated code instead of the clear "must return `Result`" error.
 - A method taking `self` without `in_impl` got errors about the generated code; it now gets "methods taking `self` need `in_impl`".
+- An async redis cache without `redis_connection_manager` never reconnected after its connection dropped, e.g. on a redis restart, so every later call failed until the process restarted.
+- Redis `clear()` with an empty namespace and prefix deleted every key of the database, kash's or not; it now returns an error.
 
 ### Removed
 
 - `DiskCacheError::CacheDeserializationError` and `RedisCacheError::CacheDeserializationError`, as values that don't decode are now cache misses.
 - `DiskCacheBuildError::MissingPath`, which was never returned.
 - The `instant` dependency, and the hidden `kash::instant` and `kash::async_sync::{Mutex, RwLock}` re-exports, which the generated code doesn't use.
+- The `futures-util` dependency, which redis `clear()` no longer needs.
 
 ## [0.7.1] - 2025-09-09
 

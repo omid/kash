@@ -167,11 +167,7 @@ where
         let now = SystemTime::now();
 
         for (key, value) in self.connection.iter().flatten() {
-            if let Ok(kash) = rmp_serde::from_slice::<KashDiskValue<V>>(&value)
-                && let Some(lifetime_seconds) = self.seconds
-                && now.duration_since(kash.created_at).unwrap_or_default()
-                    >= Duration::from_secs(lifetime_seconds)
-            {
+            if live_value::<V>(self.seconds, now, &value).is_none() {
                 self.connection.remove(key)?;
             }
         }
@@ -193,18 +189,19 @@ where
     pub fn connection_mut(&mut self) -> &mut Db {
         &mut self.connection
     }
+}
 
-    fn check_expiration(&self, kash: KashDiskValue<V>) -> Option<V> {
-        if let Some(ttl) = self.seconds {
-            (SystemTime::now()
-                .duration_since(kash.created_at)
-                .unwrap_or_default()
-                < Duration::from_secs(ttl))
-            .then_some(kash.value)
-        } else {
-            Some(kash.value)
-        }
-    }
+/// The stored value, unless it expired or no longer decodes (e.g. the value type changed)
+fn live_value<V: DeserializeOwned>(
+    seconds: Option<u64>,
+    now: SystemTime,
+    data: &[u8],
+) -> Option<V> {
+    let kash = rmp_serde::from_slice::<KashDiskValue<V>>(data).ok()?;
+    let expired = seconds.is_some_and(|ttl| {
+        now.duration_since(kash.created_at).unwrap_or_default() >= Duration::from_secs(ttl)
+    });
+    (!expired).then_some(kash.value)
 }
 
 #[derive(Error, Debug)]
@@ -241,46 +238,23 @@ where
 
     fn get(&self, k: &K) -> Result<Option<V>, DiskCacheError> {
         let key = k.to_string();
-        let seconds = self.seconds;
-        let update = |old: Option<&[u8]>| -> Option<Vec<u8>> {
+        let now = SystemTime::now();
+        // drops the stored value if it is dead
+        let update = |old: Option<&[u8]>| {
             let old = old?;
-            let Some(seconds) = seconds else {
-                return Some(old.to_vec());
-            };
-            let Ok(kash) = rmp_serde::from_slice::<KashDiskValue<V>>(old) else {
-                // unable to deserialize, treat it as not existing
-                return None;
-            };
-            if SystemTime::now()
-                .duration_since(kash.created_at)
-                .unwrap_or_default()
-                < Duration::from_secs(seconds)
-            {
-                rmp_serde::to_vec(&kash).ok()
-            } else {
-                None
-            }
+            live_value::<V>(self.seconds, now, old).map(|_| old.to_vec())
         };
 
-        if let Some(data) = self.connection.update_and_fetch(key, update)? {
-            let kash = rmp_serde::from_slice::<KashDiskValue<V>>(&data)?;
-            Ok(Some(kash.value))
-        } else {
-            Ok(None)
-        }
+        let data = self.connection.update_and_fetch(key, update)?;
+        Ok(data.and_then(|data| live_value(None, now, &data)))
     }
 
     fn set(&self, k: K, v: V) -> Result<Option<V>, DiskCacheError> {
         let key = k.to_string();
         let value = rmp_serde::to_vec(&KashDiskValue::new(v))?;
 
-        let result = if let Some(data) = self.connection.insert(key, value)? {
-            let kash = rmp_serde::from_slice::<KashDiskValue<V>>(&data)?;
-
-            self.check_expiration(kash)
-        } else {
-            None
-        };
+        let result = (self.connection.insert(key, value)?)
+            .and_then(|data| live_value(self.seconds, SystemTime::now(), &data));
 
         if self.sync_to_disk_on_cache_change {
             self.connection.flush()?;
@@ -291,13 +265,8 @@ where
 
     fn remove(&self, k: &K) -> Result<Option<V>, DiskCacheError> {
         let key = k.to_string();
-        let result = if let Some(data) = self.connection.remove(key)? {
-            let kash = rmp_serde::from_slice::<KashDiskValue<V>>(&data)?;
-
-            self.check_expiration(kash)
-        } else {
-            None
-        };
+        let result = (self.connection.remove(key)?)
+            .and_then(|data| live_value(self.seconds, SystemTime::now(), &data));
 
         if self.sync_to_disk_on_cache_change {
             self.connection.flush()?;
@@ -609,6 +578,159 @@ mod test_DiskCache {
 
         // remove the cache dir to clean up the test as we're not using a temp dir
         std::fs::remove_dir_all(cache.path).expect("error in clean up removing the cache dir");
+    }
+
+    fn cache_in(tmp_dir: &TempDir, ttl: Option<u64>) -> DiskCache<u32, u32> {
+        let builder = DiskCache::new("test-cache").set_disk_directory(tmp_dir.path());
+        match ttl {
+            Some(ttl) => builder.set_ttl(ttl),
+            None => builder,
+        }
+        .build()
+        .unwrap()
+    }
+
+    /// Bytes that are not a `KashDiskValue<u32>`: random garbage, and a valid value of another type
+    fn undecodable() -> [Vec<u8>; 2] {
+        [
+            b"garbage".to_vec(),
+            rmp_serde::to_vec(&KashDiskValue::new("a string".to_string())).unwrap(),
+        ]
+    }
+
+    #[googletest::test]
+    fn undecodable_values_are_a_cache_miss() {
+        for ttl in [None, Some(60)] {
+            for bytes in undecodable() {
+                let tmp_dir = temp_dir!();
+                let cache = cache_in(&tmp_dir, ttl);
+                let key = TEST_KEY.to_string();
+
+                cache.connection().insert(&key, bytes.clone()).unwrap();
+                assert_that!(cache.get(&TEST_KEY), ok(none()), "get, ttl {ttl:?}");
+                assert_that!(cache.connection().contains_key(&key), ok(eq(&false)));
+
+                cache.connection().insert(&key, bytes.clone()).unwrap();
+                assert_that!(
+                    cache.set(TEST_KEY, TEST_VAL),
+                    ok(none()),
+                    "set, ttl {ttl:?}"
+                );
+                assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
+
+                cache.connection().insert(&key, bytes).unwrap();
+                assert_that!(cache.remove(&TEST_KEY), ok(none()), "remove, ttl {ttl:?}");
+                assert_that!(cache.connection().contains_key(&key), ok(eq(&false)));
+            }
+        }
+    }
+
+    #[googletest::test]
+    fn expired_values_are_not_returned_by_set_or_remove() {
+        let tmp_dir = temp_dir!();
+        let cache = cache_in(&tmp_dir, Some(LIFE_SPAN_1_SEC));
+        cache.set(TEST_KEY, TEST_VAL).unwrap();
+        cache.set(TEST_KEY_1, TEST_VAL_1).unwrap();
+        sleep(Duration::from_millis(1100));
+
+        assert_that!(cache.set(TEST_KEY, TEST_VAL_1), ok(none()));
+        assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL_1))));
+        assert_that!(cache.remove(&TEST_KEY_1), ok(none()));
+        assert_that!(cache.get(&TEST_KEY_1), ok(none()));
+    }
+
+    #[googletest::test]
+    fn unset_ttl_keeps_values_forever() {
+        let tmp_dir = temp_dir!();
+        let mut cache = cache_in(&tmp_dir, Some(LIFE_SPAN_1_SEC));
+        assert_that!(cache.ttl(), some(eq(LIFE_SPAN_1_SEC)));
+        assert_that!(cache.unset_ttl(), some(eq(LIFE_SPAN_1_SEC)));
+        assert_that!(cache.ttl(), none());
+        assert_that!(cache.unset_ttl(), none());
+        assert_that!(cache.set_ttl(LIFE_SPAN_2_SECS), none());
+
+        cache.unset_ttl();
+        cache.set(TEST_KEY, TEST_VAL).unwrap();
+        sleep(Duration::from_millis(1100));
+        assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
+        assert_that!(cache.set(TEST_KEY, TEST_VAL_1), ok(some(eq(&TEST_VAL))));
+    }
+
+    #[googletest::test]
+    fn ttl_applies_to_values_stored_before_it_was_set() {
+        let tmp_dir = temp_dir!();
+        let mut cache = cache_in(&tmp_dir, None);
+        cache.set(TEST_KEY, TEST_VAL).unwrap();
+        sleep(Duration::from_millis(1100));
+        cache.set_ttl(LIFE_SPAN_1_SEC);
+        assert_that!(cache.get(&TEST_KEY), ok(none()));
+    }
+
+    #[googletest::test]
+    fn remove_expired_entries_only_removes_expired_ones() {
+        for sync in [false, true] {
+            let tmp_dir = temp_dir!();
+            let cache: DiskCache<u32, u32> = DiskCache::new("test-cache")
+                .set_disk_directory(tmp_dir.path())
+                .set_ttl(LIFE_SPAN_1_SEC)
+                .set_sync_to_disk_on_cache_change(sync)
+                .build()
+                .unwrap();
+            cache.set(TEST_KEY, TEST_VAL).unwrap();
+            sleep(Duration::from_millis(1100));
+            cache.set(TEST_KEY_1, TEST_VAL_1).unwrap();
+
+            cache.remove_expired_entries().unwrap();
+
+            let raw = cache.connection();
+            assert_that!(raw.contains_key(TEST_KEY.to_string()), ok(eq(&false)));
+            assert_that!(raw.contains_key(TEST_KEY_1.to_string()), ok(eq(&true)));
+            assert_that!(cache.get(&TEST_KEY_1), ok(some(eq(&TEST_VAL_1))));
+        }
+    }
+
+    #[googletest::test]
+    fn remove_expired_entries_without_ttl_only_removes_undecodable_ones() {
+        let tmp_dir = temp_dir!();
+        let cache = cache_in(&tmp_dir, None);
+        cache.set(TEST_KEY, TEST_VAL).unwrap();
+        for bytes in undecodable() {
+            cache.connection().insert("bad", bytes).unwrap();
+            cache.remove_expired_entries().unwrap();
+            assert_that!(cache.connection().contains_key("bad"), ok(eq(&false)));
+        }
+        assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
+    }
+
+    #[googletest::test]
+    fn zero_ttl_expires_immediately() {
+        let tmp_dir = temp_dir!();
+        let cache = cache_in(&tmp_dir, Some(0));
+        assert_that!(cache.set(TEST_KEY, TEST_VAL), ok(none()));
+        assert_that!(cache.get(&TEST_KEY), ok(none()));
+    }
+
+    #[googletest::test]
+    fn values_survive_reopening_the_cache() {
+        let tmp_dir = temp_dir!();
+        let mut cache = cache_in(&tmp_dir, None);
+        cache.set(TEST_KEY, TEST_VAL).unwrap();
+        cache.connection_mut().flush().unwrap();
+        drop(cache);
+
+        let cache = cache_in(&tmp_dir, None);
+        assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
+    }
+
+    #[googletest::test]
+    fn build_fails_when_the_directory_is_a_file() {
+        let tmp_dir = temp_dir!();
+        let file = tmp_dir.path().join("a-file");
+        std::fs::write(&file, b"").unwrap();
+        let res: Result<DiskCache<u32, u32>, _> = DiskCache::new("test-cache")
+            .set_disk_directory(&file)
+            .build();
+        assert!(matches!(res, Err(DiskCacheBuildError::ConnectionError(_))));
     }
 
     mod set_sync_to_disk_on_cache_change {

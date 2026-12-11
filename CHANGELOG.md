@@ -9,12 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `unset_ttl` for `RedisCache` and `AsyncRedisCache`; it was a no-op before.
 - `make coverage` target.
 
 ### Changed
 
 - Set MSRV to 1.100
 - Upgrade `redis` to 1.8, `darling` to 0.24 and `syn` to 3. The `redis_tokio` feature no longer enables `redis/tls`; it still enables `redis/tokio-native-tls-comp`
+- A stored value that can't be decoded (e.g. after the value type changed) is now a cache miss in disk and redis caches, instead of an error on every call. `DiskCache::remove_expired_entries` removes such values too.
+
+### Fixed
+
+- Redis `clear()` failed on an empty cache, and with glob characters (`*?[]\`) in the prefix it cleared other caches' keys while keeping its own.
+- A redis ttl of `0` failed every `set`; the value now expires at once, like in the other stores.
 
 ### Removed
 

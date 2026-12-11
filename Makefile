@@ -81,6 +81,14 @@ tests: docker/redis
 	$(CARGO_COMMAND) test --all-features -- --nocapture
 
 ################################################################################
+# Measures test coverage with `cargo-llvm-cov`. Prints a summary and writes an
+# HTML report to target/llvm-cov/html. NOTE: Depends on `docker/redis`
+coverage: docker/redis
+	@echo [$@]: Measuring test coverage...
+	$(CARGO_COMMAND) llvm-cov --all-features
+	$(CARGO_COMMAND) llvm-cov report --html
+
+################################################################################
 # Starts a Redis server using `DOCKER_COMMAND`
 docker/redis: docker/status
 	@echo [$@]: Starting Redis container...
@@ -159,6 +167,7 @@ clean/docker/%:
 .PHONY: ci \
 		$(filter examples%, $(MAKECMDGOALS)) \
 		$(filter tests%, $(MAKECMDGOALS)) \
+		$(filter coverage%, $(MAKECMDGOALS)) \
 		$(filter docker%, $(MAKECMDGOALS)) \
 		$(filter docs%, $(MAKECMDGOALS)) \
 		$(filter fmt%, $(MAKECMDGOALS)) \

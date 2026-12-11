@@ -1,149 +1,109 @@
-use proc_macro2::{Ident, TokenStream, TokenStream as TokenStream2};
+//! The generated code of every io store; what's specific to a store comes in a [`Store`]
+
+mod cache_fn;
+mod prime_fn;
+mod ty;
+
+use crate::common::macro_args::{KeyArgs, MacroArgs};
+use crate::common::no_cache_fn::gen_no_cache_fn;
+use crate::common::{
+    gen_await, gen_function_call, gen_local_cache, get_input_names, get_input_types,
+    make_cache_key_type,
+};
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use syn::token::Async;
-use syn::{GenericArgument, PathArguments, ReturnType, Type};
+use syn::{ItemFn, Signature, Type, parse_str};
 
-pub fn gen_init_and_get(
-    asyncness: &Option<Async>,
-    init_cache_ident: &TokenStream,
-    return_cache_block: TokenStream,
-    async_cache_get_return: TokenStream,
-) -> TokenStream {
-    if asyncness.is_some() {
-        quote! {
-            let kash_cache = #init_cache_ident.get_or_init(kash_init).await;
-            #async_cache_get_return
+/// What the generated code needs to know about a store
+pub(super) struct Store {
+    /// The store's type in `kash`
+    pub(super) ty: Ident,
+    /// Whether the store's calls are awaited
+    pub(super) is_async: bool,
+    /// The expression that creates the store
+    pub(super) create: TokenStream,
+}
+
+pub(super) fn kash(input: &ItemFn, args: &MacroArgs, store: &Store) -> proc_macro::TokenStream {
+    let cache_static = ty::gen_cache_static(input, args, store);
+    let no_cache_fn = gen_no_cache_fn(input);
+    let prime_fn = prime_fn::gen_prime_fn(input, args, store);
+    let cache_fn = cache_fn::gen_cache_fn(input, args, store);
+    quote! {
+        #cache_static
+        #no_cache_fn
+        #prime_fn
+        #cache_fn
+    }
+    .into()
+}
+
+/// The key's type, and the expression that builds it from the arguments
+fn gen_key(sig: &Signature, args: &MacroArgs) -> (TokenStream, TokenStream) {
+    let (_, without_self_names) = get_input_names(&sig.inputs);
+    make_io_cache_key_type(&args.key, get_input_types(&sig.inputs), &without_self_names)
+}
+
+// io stores take a custom key type as written, and need a string-like key, which `()` is not
+fn make_io_cache_key_type(
+    key: &Option<KeyArgs>,
+    input_tys: Vec<Type>,
+    input_names: &Vec<TokenStream>,
+) -> (TokenStream, TokenStream) {
+    match key {
+        Some(KeyArgs { ty, .. }) => {
+            let ty = parse_str::<Type>(ty).expect("unable to parse a cache key type");
+            let (_, key_expr) = make_cache_key_type(key, input_tys, input_names);
+            (quote! { #ty }, key_expr)
         }
+        None if input_tys.is_empty() => (quote! { &'static str }, quote! { "" }),
+        None => make_cache_key_type(key, input_tys, input_names),
+    }
+}
+
+/// The `use` of the trait with the store's methods
+fn gen_use_trait(store: &Store) -> TokenStream {
+    if store.is_async {
+        quote!(
+            use kash::IOKashAsync;
+        )
     } else {
-        quote! {
-            let kash_cache = #init_cache_ident;
-            if let Some(kash_result) = kash_cache.get(&kash_key)? {
-                #return_cache_block
-            }
-        }
+        quote!(
+            use kash::IOKash;
+        )
     }
 }
 
-pub fn gen_function_call(
-    asyncness: &Option<Async>,
-    maybe_with_self_names: &[TokenStream],
-    call_prefix: TokenStream,
-    no_cache_fn_ident: Ident,
-) -> TokenStream {
-    if asyncness.is_some() {
-        quote! {
-            let kash_result = #call_prefix #no_cache_fn_ident(#(#maybe_with_self_names),*).await;
-        }
+/// The cache, created on first use: a sync one on first access, an async one on its first await
+fn gen_cache(sig: &Signature, args: &MacroArgs, store: &Store) -> TokenStream {
+    let local_cache = gen_local_cache(args, &sig.ident);
+    if sig.asyncness.is_some() {
+        let cache_create = &store.create;
+        quote!(#local_cache.get_or_init(|| async { #cache_create }).await)
     } else {
-        quote! {
-            let kash_result = #call_prefix #no_cache_fn_ident(#(#maybe_with_self_names),*);
-        }
+        quote!(&#local_cache)
     }
 }
 
-pub fn gen_return_cache_block(result: bool, option: bool) -> TokenStream2 {
-    match (result, option) {
-        (false, false) => {
-            quote! { return Ok(kash_result.to_owned()) }
-        }
-        (true, false) => {
-            quote! { return Ok(kash_result.to_owned()) }
-        }
-        (false, true) => {
-            quote! { return Ok(Some(kash_result.clone())) }
-        }
-        _ => unreachable!("All errors should be handled in the `MacroArgs` validation methods"),
-    }
-}
-
-pub fn gen_set_return_block(
-    asyncness: &Option<Async>,
-    init_cache_ident: TokenStream2,
-    function_call: TokenStream2,
-    set_cache_and_return: TokenStream2,
-) -> TokenStream2 {
-    if asyncness.is_some() {
-        quote! {
-            #function_call
-            let kash_cache = #init_cache_ident.get_or_init(kash_init).await;
-            #set_cache_and_return
-        }
+/// A cached value, as the function returns it
+fn gen_returned(args: &MacroArgs) -> TokenStream {
+    if args.option {
+        quote!(Ok(Some(kash_result)))
     } else {
-        quote! {
-            #function_call
-            let kash_cache = #init_cache_ident;
-            #set_cache_and_return
-        }
+        quote!(Ok(kash_result))
     }
 }
 
-pub fn gen_cache_value_type(result: bool, option: bool, output: &ReturnType) -> TokenStream2 {
-    match output {
-        ReturnType::Default => panic!("Should return a Result"),
-        ReturnType::Type(_, ty) => match (result, option) {
-            (true, true) => {
-                unreachable!("All errors should be handled in the `MacroArgs` validation methods")
-            }
-            (false, true) => match output {
-                ReturnType::Default => {
-                    panic!("Function must return something for `result` or `option` attributes")
-                }
-                ReturnType::Type(_, ty) => {
-                    if let Type::Path(typepath) = *ty.clone() {
-                        let segments = typepath.path.segments;
-                        if let PathArguments::AngleBracketed(brackets) =
-                            &segments.last().unwrap().arguments
-                        {
-                            let inner_ty = brackets.args.first().unwrap();
-                            if let GenericArgument::Type(inner_inner_ty) = inner_ty {
-                                if let Type::Path(typepath) = inner_inner_ty.clone() {
-                                    let segments = typepath.path.segments;
-                                    if let PathArguments::AngleBracketed(brackets) =
-                                        &segments.last().unwrap().arguments
-                                    {
-                                        let inner_ty = brackets.args.first().unwrap();
-                                        quote! {#inner_ty}
-                                    } else {
-                                        panic!(
-                                            "Function return type has no inner type, you should remove `result` or `option`"
-                                        )
-                                    }
-                                } else {
-                                    panic!("Function return type is too complex")
-                                }
-                            } else {
-                                panic!("Function return type is too complex")
-                            }
-                        } else {
-                            panic!(
-                                "Function return type has no inner type, you should remove `result` or `option`"
-                            )
-                        }
-                    } else {
-                        panic!("Function return type is too complex")
-                    }
-                }
-            },
-            _ => match output {
-                ReturnType::Default => quote! {#ty},
-                ReturnType::Type(_, ty) => {
-                    if let Type::Path(typepath) = *ty.clone() {
-                        let segments = typepath.path.segments;
-                        if let PathArguments::AngleBracketed(brackets) =
-                            &segments.last().unwrap().arguments
-                        {
-                            let inner_ty = brackets.args.first().unwrap();
-                            quote! {#inner_ty}
-                        } else {
-                            panic!(
-                                "Function return type has no inner type, you should remove `result` or `option`"
-                            )
-                        }
-                    } else {
-                        panic!("Function return type is too complex")
-                    }
-                }
-            },
-        },
+/// Calls the original function, caches its value if it returns one, and returns its result
+fn gen_call_and_cache(sig: &Signature, args: &MacroArgs, store: &Store) -> TokenStream {
+    let function_call = gen_function_call(sig, args.in_impl);
+    let returned = gen_returned(args);
+    let store_await = gen_await(store.is_async);
+    quote! {
+        let kash_result = #function_call;
+        if let #returned = &kash_result {
+            kash_cache.set(kash_key, kash_result.clone()) #store_await ?;
+        }
+        kash_result
     }
 }

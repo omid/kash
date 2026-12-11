@@ -48,91 +48,6 @@ fn test_sized_cache() {
     }
 }
 
-// #[kash(size = "5", ttl = "2")]
-// fn timed(n: u32) -> u32 {
-//     sleep(Duration::new(3, 0));
-//     n
-// }
-
-// #[test]
-// fn test_timed_cache() {
-//     timed(1);
-//     timed(1);
-// let cache = TIMED.lock().unwrap();
-// assert_eq!(1, cache.cache_misses().unwrap());
-// assert_eq!(1, cache.cache_hits().unwrap());
-//     sleep(Duration::new(3, 0));
-//     timed(1);
-// let cache = TIMED.lock().unwrap();
-// assert_eq!(2, cache.cache_misses().unwrap());
-// assert_eq!(1, cache.cache_hits().unwrap());
-//     timed(1);
-//     sleep(Duration::new(1, 0));
-//     timed(1);
-// let cache = TIMED.lock().unwrap();
-// assert_eq!(3, cache.cache_misses().unwrap());
-// assert_eq!(2, cache.cache_hits().unwrap());
-// }
-
-// #[kash(size = "3", ttl = "2")]
-// fn timefac(n: u32) -> u32 {
-//     sleep(Duration::new(1, 0));
-//     if n > 1 {
-//         n * timefac(n - 1)
-//     } else {
-//         n
-//     }
-// }
-
-// #[test]
-// fn test_timed_sized_cache() {
-//     timefac(1);
-//     timefac(1);
-//         let cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(1, cache.cache_misses().unwrap());
-//         assert_eq!(1, cache.cache_hits().unwrap());
-//     sleep(Duration::new(3, 0));
-//     timefac(1);
-//         let cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(2, cache.cache_misses().unwrap());
-//         assert_eq!(1, cache.cache_hits().unwrap());
-//     timefac(1);
-//     sleep(Duration::new(1, 0));
-//     timefac(1);
-//         let cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(3, cache.cache_misses().unwrap());
-//         assert_eq!(2, cache.cache_hits().unwrap());
-//         let mut cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(1, cache.set_ttl(6).unwrap());
-//     timefac(2);
-//         let cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(4, cache.cache_misses().unwrap());
-//         assert_eq!(3, cache.cache_hits().unwrap());
-//     timefac(3);
-//         let cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(5, cache.cache_misses().unwrap());
-//         assert_eq!(4, cache.cache_hits().unwrap());
-//     timefac(3);
-//     timefac(2);
-//     timefac(1);
-//         let cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(5, cache.cache_misses().unwrap());
-//         assert_eq!(7, cache.cache_hits().unwrap());
-//     timefac(4);
-//         let cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(6, cache.cache_misses().unwrap());
-//         assert_eq!(8, cache.cache_hits().unwrap());
-//     timefac(6);
-//         let cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(8, cache.cache_misses().unwrap());
-//         assert_eq!(9, cache.cache_hits().unwrap());
-//     timefac(1);
-//         let cache = TIMEFAC.lock().unwrap();
-//         assert_eq!(9, cache.cache_misses().unwrap());
-//         assert_eq!(9, cache.cache_hits().unwrap());
-//         assert_eq!(3, cache.cache_size());
-// }
-
 #[kash(size = "1")]
 fn string_1(a: String, b: String) -> String {
     a + &b
@@ -144,26 +59,6 @@ fn test_string_cache() {
     STRING_1.run_pending_tasks();
     assert_eq!(1, STRING_1.entry_count());
 }
-
-// #[kash(size = "5", ttl = "2")]
-// fn timed_2(n: u32) -> u32 {
-//     sleep(Duration::new(3, 0));
-//     n
-// }
-
-// #[test]
-// fn test_timed_cache_key() {
-//     timed_2(1);
-//     timed_2(1);
-//         let cache = TIMED_2.lock().unwrap();
-//         assert_eq!(1, cache.cache_misses().unwrap());
-//         assert_eq!(1, cache.cache_hits().unwrap());
-//     sleep(Duration::new(3, 0));
-//     timed_2(1);
-//         let cache = TIMED_2.lock().unwrap();
-//         assert_eq!(2, cache.cache_misses().unwrap());
-//         assert_eq!(1, cache.cache_hits().unwrap());
-// }
 
 #[kash(
     size = "2",
@@ -315,74 +210,6 @@ fn test_result_missing_result_arm(n: u32) -> Result<u32, ()> {
 fn test_result_key_missing_result_arm(n: u32) -> Result<u32, ()> {
     Ok(n)
 }
-
-// #[kash(size = "1", ttl = "1")]
-// fn proc_timed_sized_sleeper(n: u64) -> u64 {
-//     sleep(Duration::new(1, 0));
-//     n
-// }
-
-// #[test]
-// fn test_proc_timed_sized_cache() {
-//     proc_timed_sized_sleeper(1);
-//     proc_timed_sized_sleeper(1);
-//         let cache = PROC_TIMED_SIZED_SLEEPER.lock().unwrap();
-//         assert_eq!(1, cache.cache_misses().unwrap());
-//         assert_eq!(1, cache.cache_hits().unwrap());
-//     // sleep to expire the one entry
-//     sleep(Duration::new(1, 0));
-//     proc_timed_sized_sleeper(1);
-//         let cache = PROC_TIMED_SIZED_SLEEPER.lock().unwrap();
-//         assert_eq!(2, cache.cache_misses().unwrap());
-//         assert_eq!(1, cache.cache_hits().unwrap());
-//         assert_eq!(cache.key_order().collect::<Vec<_>>(), vec![&1]);
-//     // sleep to expire the one entry
-//     sleep(Duration::new(1, 0));
-//         let cache = PROC_TIMED_SIZED_SLEEPER.lock().unwrap();
-//         assert!(cache.key_order().next().is_none());
-//     proc_timed_sized_sleeper(1);
-//     proc_timed_sized_sleeper(1);
-//         let cache = PROC_TIMED_SIZED_SLEEPER.lock().unwrap();
-//         assert_eq!(3, cache.cache_misses().unwrap());
-//         assert_eq!(2, cache.cache_hits().unwrap());
-//         assert_eq!(cache.key_order().collect::<Vec<_>>(), vec![&1]);
-//     // lru size is 1, so this new thing evicts the existing key
-//     proc_timed_sized_sleeper(2);
-//         let cache = PROC_TIMED_SIZED_SLEEPER.lock().unwrap();
-//         assert_eq!(4, cache.cache_misses().unwrap());
-//         assert_eq!(2, cache.cache_hits().unwrap());
-//         assert_eq!(cache.key_order().collect::<Vec<_>>(), vec![&2]);
-// }
-
-// #[kash(size = "2")]
-// fn kash_smartstring(s: smartstring::alias::String) -> smartstring::alias::String {
-//     if s == "very stringy" {
-//         smartstring::alias::String::from("equal")
-//     } else {
-//         smartstring::alias::String::from("not equal")
-//     }
-// }
-
-// #[test]
-// fn test_kash_smartstring() {
-//     let mut string = smartstring::alias::String::new();
-//     string.push_str("very stringy");
-//     assert_eq!("equal", kash_smartstring(string.clone()));
-//         let cache = KASH_SMARTSTRING.lock().unwrap();
-//         assert_eq!(cache.cache_hits(), Some(0));
-//         assert_eq!(cache.cache_misses(), Some(1));
-
-//     assert_eq!("equal", kash_smartstring(string.clone()));
-//         let cache = KASH_SMARTSTRING.lock().unwrap();
-//         assert_eq!(cache.cache_hits(), Some(1));
-//         assert_eq!(cache.cache_misses(), Some(1));
-
-//     let string = smartstring::alias::String::from("also stringy");
-//     assert_eq!("not equal", kash_smartstring(string));
-//         let cache = KASH_SMARTSTRING.lock().unwrap();
-//         assert_eq!(cache.cache_hits(), Some(1));
-//         assert_eq!(cache.cache_misses(), Some(2));
-// }
 
 #[allow(unused_mut)]
 #[kash]

@@ -13,3 +13,11 @@ error: `disk` and `redis` caches must return `Result`, found `()`
   | ^^^^^^^^^^^^^^
   |
   = note: this error originates in the attribute macro `kash` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error: `disk` and `redis` caches must return `Result`, found `Option<u32>`
+  --> tests/ui/io_must_return_result.rs:11:1
+   |
+11 | #[kash(disk)]
+   | ^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `kash` (in Nightly builds, run with -Z macro-backtrace for more info)

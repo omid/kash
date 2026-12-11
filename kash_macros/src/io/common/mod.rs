@@ -7,12 +7,12 @@ mod ty;
 use crate::common::macro_args::{KeyArgs, MacroArgs};
 use crate::common::no_cache_fn::gen_no_cache_fn;
 use crate::common::{
-    gen_await, gen_function_call, gen_local_cache, get_input_names, get_input_types,
+    bind_args, gen_await, gen_function_call, gen_local_cache, get_input_names, get_input_types,
     make_cache_key_type,
 };
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use syn::{ItemFn, Signature, Type, parse_str};
+use syn::{ItemFn, Signature, Type};
 
 /// What the generated code needs to know about a store
 pub(super) struct Store {
@@ -27,8 +27,13 @@ pub(super) struct Store {
 }
 
 pub(super) fn kash(input: &ItemFn, args: &MacroArgs, store: &Store) -> proc_macro::TokenStream {
-    let cache_static = ty::gen_cache_static(input, args, store);
     let no_cache_fn = gen_no_cache_fn(input);
+    // the generated fns take the original's arguments by name: see `bind_args`
+    let input = &ItemFn {
+        sig: bind_args(&input.sig),
+        ..input.clone()
+    };
+    let cache_static = ty::gen_cache_static(input, args, store);
     let prime_fn = prime_fn::gen_prime_fn(input, args, store);
     let cache_fn = cache_fn::gen_cache_fn(input, args, store);
     quote! {
@@ -46,20 +51,16 @@ fn gen_key(sig: &Signature, args: &MacroArgs) -> (TokenStream, TokenStream) {
     make_io_cache_key_type(&args.key, get_input_types(&sig.inputs), &without_self_names)
 }
 
-// io stores take a custom key type as written, and need a string-like key, which `()` is not
+// io stores need a string-like key, which `()` is not, so a function without arguments gets a fixed one
 fn make_io_cache_key_type(
     key: &Option<KeyArgs>,
     input_tys: Vec<Type>,
     input_names: &Vec<TokenStream>,
 ) -> (TokenStream, TokenStream) {
-    match key {
-        Some(KeyArgs { ty, .. }) => {
-            let ty = parse_str::<Type>(ty).expect("unable to parse a cache key type");
-            let (_, key_expr) = make_cache_key_type(key, input_tys, input_names);
-            (quote! { #ty }, key_expr)
-        }
-        None if input_tys.is_empty() => (quote! { &'static str }, quote! { "" }),
-        None => make_cache_key_type(key, input_tys, input_names),
+    if key.is_none() && input_tys.is_empty() {
+        (quote! { &'static str }, quote! { "" })
+    } else {
+        make_cache_key_type(key, input_tys, input_names)
     }
 }
 
@@ -67,11 +68,11 @@ fn make_io_cache_key_type(
 fn gen_use_trait(store: &Store) -> TokenStream {
     if store.is_async {
         quote!(
-            use kash::IOKashAsync;
+            use ::kash::IOKashAsync;
         )
     } else {
         quote!(
-            use kash::IOKash;
+            use ::kash::IOKash;
         )
     }
 }

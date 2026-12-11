@@ -50,6 +50,6 @@ fn gen_create(
     });
     let prefix = parse_str::<Block>(&prefix).expect("unable to parse prefix_block");
     quote! {
-        kash::#store_ty::new(#prefix, #ttl).build() #may_await
+        ::kash::#store_ty::new(#prefix, #ttl).build() #may_await
     }
 }

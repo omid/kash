@@ -2,7 +2,7 @@ use super::{first_type_arg, get_input_types};
 use darling::{FromMeta, ast::NestedMeta};
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{ItemFn, ReturnType};
+use syn::{FnArg, ItemFn, ReturnType, Type};
 
 #[derive(FromMeta, Clone, Debug)]
 #[darling(and_then = "Self::init_validate")]
@@ -99,6 +99,17 @@ impl MacroArgs {
     pub fn validate(&self, input: &ItemFn) -> darling::Result<()> {
         let mut acc = darling::Error::accumulator();
 
+        let takes_self = input
+            .sig
+            .inputs
+            .iter()
+            .any(|arg| matches!(arg, FnArg::Receiver(_)));
+        if takes_self && !self.in_impl {
+            acc.push(darling::Error::custom(
+                "methods taking `self` need `in_impl`, e.g. `#[kash(in_impl)]`",
+            ));
+        }
+
         if self.disk.is_some() || self.redis.is_some() {
             if self.size.is_some() || self.eviction_policy.is_some() {
                 acc.push(darling::Error::custom(
@@ -118,7 +129,11 @@ impl MacroArgs {
                 ReturnType::Default => None,
                 ReturnType::Type(_, ty) => Some(&**ty),
             };
-            if output.and_then(first_type_arg).is_none() {
+            let is_result = output.is_some_and(|ty| {
+                matches!(ty, Type::Path(path) if path.path.segments.last().is_some_and(|last| last.ident == "Result"))
+                    && first_type_arg(ty).is_some()
+            });
+            if !is_result {
                 let found = output.map_or_else(|| "()".into(), |ty| quote!(#ty).to_string());
                 acc.push(darling::Error::custom(format!(
                     "`disk` and `redis` caches must return `Result`, found `{}`",

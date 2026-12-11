@@ -17,7 +17,7 @@ pub(super) fn gen_cache_static(input: &ItemFn, args: &MacroArgs, store: &Store) 
     let (key_ty, _) = gen_key(sig, args);
     let value_ty = gen_cache_value_type(args.option, &sig.output);
     let store_ty = &store.ty;
-    let cache_ty = quote!(kash::#store_ty<#key_ty, #value_ty>);
+    let cache_ty = quote!(::kash::#store_ty<#key_ty, #value_ty>);
 
     // the cache is created on first use, and when that fails (e.g. the store is unreachable), on
     // the next use again: a sync one on first access, an async one on its first await

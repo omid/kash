@@ -47,7 +47,7 @@ fn gen_create(args: &MacroArgs, cache_ident: &Ident) -> TokenStream {
         .as_ref()
         .map(|dir| quote!(.set_disk_directory(#dir)));
     quote! {
-        kash::DiskCache::new(#cache_name)
+        ::kash::DiskCache::new(#cache_name)
             .set_sync_to_disk_on_cache_change(#sync)
             #ttl #flush_every_ms #connection_config #dir
             .build()

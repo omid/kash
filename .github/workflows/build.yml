@@ -20,32 +20,12 @@ jobs:
     - uses: actions-rust-lang/setup-rust-toolchain@v1
       with:
         toolchain: stable
+        components: llvm-tools-preview
 
-    - name: Cache cargo dir
-      uses: actions/cache@v4
-      env:
-        cache-name: cache-cargo-dir
+    # prebuilt binaries; the toolchain action above already caches cargo
+    - uses: taiki-e/install-action@v2
       with:
-        path: ~/.cargo
-        key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-build-${{ env.cache-name }}-
-          ${{ runner.os }}-build-
-          ${{ runner.os }}-
-
-    - name: Cache target dir
-      uses: actions/cache@v4
-      env:
-        cache-name: cache-target-dir
-      with:
-        path: ./target
-        key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-build-${{ env.cache-name }}-
-          ${{ runner.os }}-build-
-          ${{ runner.os }}-
-
-    - run: cargo install cargo-rdme
+        tool: cargo-llvm-cov,cargo-rdme
 
     - run: make ci
       name: 'Running `make ci`'

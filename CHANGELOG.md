@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `make coverage` target.
+
 ### Changed
 
 - Set MSRV to 1.100

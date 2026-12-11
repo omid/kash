@@ -41,7 +41,8 @@ pub(super) fn make_cache_key_type(
 
         let key_expr = parse_str::<Expr>(&key.expr).expect("unable to parse key expr");
 
-        (quote! {#key_ty}, quote! {#key_expr})
+        // parenthesized, as callers prefix it, e.g. `&a + b` would be `(&a) + b`
+        (quote! {#key_ty}, quote! {(#key_expr)})
     } else {
         let input_tys = input_tys.into_iter().map(dereference_type);
         (

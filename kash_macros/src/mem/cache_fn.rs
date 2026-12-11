@@ -56,11 +56,18 @@ impl ToTokens for CacheFn<'_> {
             quote!()
         };
 
+        // moka's sync cache takes a closure here, the future cache takes a future
+        let lazy_call = if sig.asyncness.is_some() {
+            quote!(async { #function_call })
+        } else {
+            quote!(|| #function_call)
+        };
+
         let (insert, may_wrap) = match (self.args.result, self.args.option) {
             (false, false) => (quote!(.or_insert(#function_call) #may_await), quote!()),
             (true, false) => (quote!(.or_insert(#function_call?) #may_await), quote!(Ok)),
             (false, true) => (
-                quote!(.or_optionally_insert_with(|| #function_call) #may_await),
+                quote!(.or_optionally_insert_with(#lazy_call) #may_await),
                 quote!(Some),
             ),
             _ => unreachable!("All errors should be handled in the `MacroArgs` validation methods"),

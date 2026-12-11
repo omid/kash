@@ -26,17 +26,17 @@ pub fn gen_init_and_get(
 
 pub fn gen_function_call(
     asyncness: &Option<Async>,
-    without_self_names: &[TokenStream],
+    maybe_with_self_names: &[TokenStream],
     call_prefix: TokenStream,
     no_cache_fn_ident: Ident,
 ) -> TokenStream {
     if asyncness.is_some() {
         quote! {
-            let kash_result = #call_prefix #no_cache_fn_ident(#(#without_self_names),*).await;
+            let kash_result = #call_prefix #no_cache_fn_ident(#(#maybe_with_self_names),*).await;
         }
     } else {
         quote! {
-            let kash_result = #call_prefix #no_cache_fn_ident(#(#without_self_names),*);
+            let kash_result = #call_prefix #no_cache_fn_ident(#(#maybe_with_self_names),*);
         }
     }
 }

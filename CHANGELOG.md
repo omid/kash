@@ -16,10 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Set MSRV to 1.100
 - Upgrade `redis` to 1.8, `darling` to 0.24 and `syn` to 3. The `redis_tokio` feature no longer enables `redis/tls`; it still enables `redis/tokio-native-tls-comp`
+- The default redis key prefix is now `FN_NAME:` instead of `FN_NAME`, so `fn a` with key `15` no longer shares a key with `fn a1` with key `5`. Keys cached by older versions are not reused.
 - A stored value that can't be decoded (e.g. after the value type changed) is now a cache miss in disk and redis caches, instead of an error on every call. `DiskCache::remove_expired_entries` removes such values too.
 
 ### Fixed
 
+- `#[kash(option)]` on an `async fn` did not compile.
+- `#[kash(disk, in_impl)]` and `#[kash(redis, in_impl)]` on methods taking `self` did not compile.
+- A `key` expression with operators, like `expr = "a + b"`, did not compile.
 - Redis `clear()` failed on an empty cache, and with glob characters (`*?[]\`) in the prefix it cleared other caches' keys while keeping its own.
 - A redis ttl of `0` failed every `set`; the value now expires at once, like in the other stores.
 

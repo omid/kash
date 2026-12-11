@@ -106,7 +106,8 @@ fn gen_cache_create(
     let cache_prefix = if let Some(cp) = &args.prefix_block {
         cp.to_string()
     } else {
-        format!(" {{ \"{}\" }}", cache_ident)
+        // the `:` keeps `FN` + `15` apart from `FN1` + `5`
+        format!(" {{ \"{cache_ident}:\" }}")
     };
     let cache_prefix = parse_str::<Block>(&cache_prefix).expect("unable to parse prefix_block");
 

@@ -243,6 +243,27 @@ mod counted {
         assert_eq!(REDIS_STR_LEN.get(&"abc".to_string()).unwrap(), Some(3));
     }
 
+    static SHARED_CALLS: AtomicU32 = AtomicU32::new(0);
+    impl Offset {
+        #[kash(redis, in_impl)]
+        fn add_shared(&self, n: u32) -> Result<u32, TestError> {
+            SHARED_CALLS.fetch_add(1, SeqCst);
+            Ok(self.0 + n)
+        }
+    }
+
+    #[test]
+    fn in_impl_default_key_ignores_self() {
+        Offset::add_shared_get_cache_ident().clear().unwrap();
+        assert_eq!(Offset(1).add_shared(1), Ok(2));
+        assert_eq!(
+            Offset(2).add_shared(1),
+            Ok(2),
+            "the default key is the arguments only"
+        );
+        assert_eq!(SHARED_CALLS.load(SeqCst), 1);
+    }
+
     #[cfg(feature = "redis_tokio")]
     mod async_fns {
         use super::*;

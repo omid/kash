@@ -35,8 +35,7 @@ fn fib(n: u64) -> u64 {
 
 ## Features
 
-- `default`: Includes `ahash` feature.
-- `ahash`: Enable `ahash` hasher as default hashing algorithm.
+- `default`: Include support for non-async functions with an in-memory cache.
 - `async`: Include support for async functions.
 - `redis_store`: Include Redis cache store.
 - `redis_tokio`: Include async Redis support using `tokio` and `tokio` tls support, implies `redis_store` and `async`.

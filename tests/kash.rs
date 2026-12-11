@@ -617,6 +617,27 @@ mod counted {
         let _: &kash::moka::sync::Cache<(String, String, u32), String> = &OWNED_AND_BORROWED;
     }
 
+    static SHARED_CALLS: AtomicU32 = AtomicU32::new(0);
+    impl Adder {
+        #[kash(in_impl)]
+        fn add_shared(&self, n: u32) -> u32 {
+            SHARED_CALLS.fetch_add(1, SeqCst);
+            self.0 + n
+        }
+    }
+
+    #[test]
+    fn in_impl_default_key_ignores_self() {
+        assert_eq!(Adder(1).add_shared(1), 2);
+        assert_eq!(
+            Adder(2).add_shared(1),
+            2,
+            "the default key is the arguments only"
+        );
+        assert_eq!(Adder(2).add_shared(2), 4);
+        assert_eq!(SHARED_CALLS.load(SeqCst), 2);
+    }
+
     static PATH_CALLS: AtomicU32 = AtomicU32::new(0);
     #[kash]
     fn file_name_len(path: &std::path::Path) -> usize {

@@ -19,13 +19,15 @@ use syn::{ItemFn, parse_macro_input};
 /// - `size`: (optional, string) Specify to keep the number of entries in the cache. Default to unbounded.
 /// - `eviction_policy`: (optional, string) Specify the eviction policy, valid options are "lfu" (Least Frequently Used) and "lru" (Least Recently Used). Defaults to "lfu".
 /// - `ttl`: (optional, string) Specify a cache TTL in seconds. Defaults to unlimited amount of time.
-/// - `key`: (optional, string) Specify a specific key to use. You need to define the following attributes for a custom `key`, e.g., `key(ty = "String", expr = r#"{ format!("{}:{}", arg1, arg2) }"#)`. By default, use all the arguments of the function as the key.
+/// - `key`: (optional, string) Specify a specific key to use. You need to define the following attributes for a custom `key`, e.g., `key(ty = "String", expr = r#"{ format!("{}:{}", arg1, arg2) }"#)`. By default, use all the arguments of the function as the key. `disk` and `redis` caches need it when the function has more than one argument.
 ///   - `ty`: (string) Specify type of the key. E.g, `ty = "String"`
 ///   - `expr`: (string expr) Specify an expression used to generate a cache key.
 ///     E.g., `expr = r#"{ format!("{}:{}", arg1, arg2) }"#`.
 /// - `result`: (optional) If your function returns a `Result`, only cache `Ok` values returned by the function. (Read the note below about `Result`)
 /// - `option`: (optional) If your function returns an `Option`, only cache `Some` values returned by the function.
 /// - `in_impl`: (optional) Set it if your function is defined in an `impl` block, otherwise not.
+///   The default key is the arguments only, not `self`, so all instances share cached values.
+///   To cache per instance, put what identifies it in a custom `key`, e.g. `key(ty = "(u64, u32)", expr = "(self.id, n)")`.
 /// - `redis`: (optional) Store cached values in Redis.
 ///   - `prefix_block`: (optional, string expr) specify an expression used to create the string used as a
 ///     prefix for all cache keys of this function, e.g. `prefix_block = r#"{ "my_prefix:" }"#`.

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `make coverage` target. `make ci`, and so CI, fails when line coverage is below 90%.
 - `disk` and `redis` caches for functions without arguments.
 - `make check/audit` checks the dependencies against the RustSec advisory database. `make ci`, and so CI, fails on vulnerable, unmaintained, unsound and yanked crates.
+- `make check/features` builds every pair of features, with `default`, and runs the doc tests with just the default features; `make ci`, and so CI, runs it.
 
 ### Changed
 
@@ -36,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `async` feature enables `tokio`, for the cell that holds an async cache.
 - A custom `key` type of a memory cache is used as written, as `disk` and `redis` caches do. It used to drop a leading `&`, so `&'static str` became `str` and didn't compile; if you wrote `&T` to mean `T`, write `T`.
 - Async redis caches always use the `ConnectionManager` of `redis`, which reconnects when the connection drops: `redis_tokio` enables `redis/connection-manager`, and `redis_connection_manager` is only kept for compatibility.
+- `redis_connection_manager` enables `redis_tokio`; on its own it did not compile, as the connection manager of `redis` needs tokio.
 
 ### Fixed
 
@@ -56,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A method taking `self` without `in_impl` got errors about the generated code; it now gets "methods taking `self` need `in_impl`".
 - An async redis cache without `redis_connection_manager` never reconnected after its connection dropped, e.g. on a redis restart, so every later call failed until the process restarted.
 - Redis `clear()` with an empty namespace and prefix deleted every key of the database, kash's or not; it now returns an error.
+- The `redis-async` example could be built without `redis_tokio`, which it needs.
+- The crate docs' doc tests failed without `--all-features`, and their examples implemented `From<RedisCacheError>`/`From<DiskCacheError>`, which store errors no longer need.
+- Out-of-date docs: the redis key prefix, a `create` argument and a "custom creation block" that no longer exist, and the disk cache path of the `disk` example.
 
 ### Removed
 

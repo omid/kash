@@ -54,7 +54,7 @@ use std::thread::sleep;
 use std::time::Duration;
 use kash::kash;
 
-/// Use an explicit cache-type with a custom creation block and custom cache-key generating block
+/// Keep up to 100 values, keyed by a custom expression
 #[kash(
     size = "100",
     key(ty = "String", expr = r#"{ format!("{}{}", a, b) }"#)
@@ -69,26 +69,13 @@ fn keyed(a: &str, b: &str) -> usize {
 ----
 
 ```rust
-use kash::{kash, RedisCacheError};
-use kash::AsyncRedisCache;
-use thiserror::Error;
+use kash::kash;
 
-#[derive(Error, Debug, PartialEq, Clone)]
-enum ExampleError {
-    #[error("error with redis cache `{0}`")]
-    RedisError(String),
-}
-
-impl From<RedisCacheError> for ExampleError {
-    fn from(e: RedisCacheError) -> Self {
-        ExampleError::RedisError(format!("{:?}", e))
-    }
-}
-
-/// Cache the results of an async function in redis. Cache
-/// keys will be prefixed with `cache_redis_prefix`.
+/// Cache the results of an async function in redis. Cache keys are prefixed with
+/// the function's module path and name, e.g. `kash:my_crate::ASYNC_KASH_SLEEP_SECS:`.
+/// A failing redis doesn't fail the function: it runs as if nothing was cached.
 #[kash(redis)]
-async fn async_kash_sleep_secs(secs: u64) -> Result<String, ExampleError> {
+async fn async_kash_sleep_secs(secs: u64) -> Result<String, std::io::Error> {
     std::thread::sleep(std::time::Duration::from_secs(secs));
     Ok(secs.to_string())
 }
@@ -97,27 +84,13 @@ async fn async_kash_sleep_secs(secs: u64) -> Result<String, ExampleError> {
 ----
 
 ```rust
-use kash::{kash, DiskCacheError};
-use kash::DiskCache;
-use thiserror::Error;
-
-#[derive(Error, Debug, PartialEq, Clone)]
-enum ExampleError {
-    #[error("error with disk cache `{0}`")]
-    DiskError(String),
-}
-
-impl From<DiskCacheError> for ExampleError {
-    fn from(e: DiskCacheError) -> Self {
-        ExampleError::DiskError(format!("{:?}", e))
-    }
-}
+use kash::kash;
 
 /// Cache the results of a function on disk.
-/// Cache files will be stored under the system cache dir
-/// unless otherwise specified with `dir` or the `create` argument.
+/// Cache files are stored under the system cache dir,
+/// unless otherwise specified with `dir`.
 #[kash(disk)]
-fn kash_sleep_secs(secs: u64) -> Result<String, ExampleError> {
+fn kash_sleep_secs(secs: u64) -> Result<String, std::io::Error> {
     std::thread::sleep(std::time::Duration::from_secs(secs));
     Ok(secs.to_string())
 }

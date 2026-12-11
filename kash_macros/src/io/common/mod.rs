@@ -20,8 +20,10 @@ pub(super) struct Store {
     pub(super) ty: Ident,
     /// Whether the store's calls are awaited
     pub(super) is_async: bool,
-    /// The expression that creates the store
+    /// The expression that creates the store, a `Result`
     pub(super) create: TokenStream,
+    /// The error creating the store fails with
+    pub(super) build_error: TokenStream,
 }
 
 pub(super) fn kash(input: &ItemFn, args: &MacroArgs, store: &Store) -> proc_macro::TokenStream {
@@ -74,14 +76,22 @@ fn gen_use_trait(store: &Store) -> TokenStream {
     }
 }
 
-/// The cache, created on first use: a sync one on first access, an async one on its first await
-fn gen_cache(sig: &Signature, args: &MacroArgs, store: &Store) -> TokenStream {
+/// Gets `kash_cache`, which is created on first use, and when that fails (e.g. the store is
+/// unreachable), on the next use again. A cache that can't be created doesn't fail the function:
+/// it runs uncached.
+fn gen_get_cache(sig: &Signature, args: &MacroArgs, store: &Store) -> TokenStream {
     let local_cache = gen_local_cache(args, &sig.ident);
-    if sig.asyncness.is_some() {
+    let cache = if sig.asyncness.is_some() {
         let cache_create = &store.create;
-        quote!(#local_cache.get_or_init(|| async { #cache_create }).await)
+        quote!(#local_cache.get_or_try_init(|| async { #cache_create }).await)
     } else {
-        quote!(&#local_cache)
+        quote!(#local_cache.get())
+    };
+    let function_call = gen_function_call(sig, args.in_impl);
+    quote! {
+        let Ok(kash_cache) = #cache else {
+            return #function_call;
+        };
     }
 }
 
@@ -102,7 +112,8 @@ fn gen_call_and_cache(sig: &Signature, args: &MacroArgs, store: &Store) -> Token
     quote! {
         let kash_result = #function_call;
         if let #returned = &kash_result {
-            kash_cache.set(kash_key, kash_result.clone()) #store_await ?;
+            // a store that fails to save the value doesn't fail the function
+            let _ = kash_cache.set(kash_key, kash_result.clone()) #store_await;
         }
         kash_result
     }

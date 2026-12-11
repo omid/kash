@@ -108,7 +108,7 @@ fn main() {
     kash_sleep_secs(2).unwrap();
     println!("done");
 
-    KASH_SLEEP_SECS.remove(&2).unwrap();
+    KASH_SLEEP_SECS.get().unwrap().remove(&2).unwrap();
     print!("third sync call with a 2-second sleep (slow, after cache-remove)...");
     io::stdout().flush().unwrap();
     kash_sleep_secs(2).unwrap();

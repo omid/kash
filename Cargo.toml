@@ -36,7 +36,7 @@ rust-version = "1.100"
 
 [features]
 default = ["moka/sync"]
-async = ["moka/future", "dep:async-trait", "dep:futures-util"]
+async = ["moka/future", "dep:async-trait", "dep:futures-util", "tokio"]
 redis_store = [
     "dep:redis",
     "dep:r2d2",

@@ -1,0 +1,7 @@
+error: `disk` and `redis` caches need a `key` when the function has more than one argument, e.g. `key(ty = "String", expr = r#"format!("{a}/{b}")"#)`; make sure two different argument lists can't build the same key
+  --> tests/ui/redis_several_args_need_key.rs:16:5
+   |
+16 |     #[kash(redis, in_impl)]
+   |     ^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: this error originates in the attribute macro `kash` (in Nightly builds, run with -Z macro-backtrace for more info)

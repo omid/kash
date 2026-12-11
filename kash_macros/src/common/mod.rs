@@ -44,11 +44,28 @@ pub(super) fn make_cache_key_type(
         // parenthesized, as callers prefix it, e.g. `&a + b` would be `(&a) + b`
         (quote! {#key_ty}, quote! {(#key_expr)})
     } else {
-        let input_tys = input_tys.into_iter().map(dereference_type);
+        // `to_owned` also keys borrowed unsized arguments, e.g. a `&str` as a `String`
+        let input_tys = input_tys
+            .into_iter()
+            .map(dereference_type)
+            .map(|ty| quote! { <#ty as ::std::borrow::ToOwned>::Owned });
         (
             quote! {(#(#input_tys),*)},
-            quote! {(#(#input_names.clone()),*)},
+            quote! {(#(#input_names.to_owned()),*)},
         )
+    }
+}
+
+// io stores need a string-like key, which `()` is not, so a function without arguments gets a fixed one
+pub(super) fn make_io_cache_key_type(
+    key: &Option<KeyArgs>,
+    input_tys: Vec<Type>,
+    input_names: &Vec<TokenStream>,
+) -> (TokenStream, TokenStream) {
+    if key.is_none() && input_tys.is_empty() {
+        (quote! { &'static str }, quote! { "" })
+    } else {
+        make_cache_key_type(key, input_tys, input_names)
     }
 }
 

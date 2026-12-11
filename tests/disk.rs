@@ -247,6 +247,39 @@ mod counted {
         assert_eq!(SHARED_CALLS.load(SeqCst), 1);
     }
 
+    static NO_ARGS_CALLS: AtomicU32 = AtomicU32::new(0);
+    #[kash(disk)]
+    fn disk_no_args() -> Result<u32, TestError> {
+        Ok(NO_ARGS_CALLS.fetch_add(1, SeqCst))
+    }
+
+    #[test]
+    fn function_without_arguments() {
+        DISK_NO_ARGS.clear().unwrap();
+        assert_eq!(disk_no_args(), Ok(0));
+        assert_eq!(disk_no_args(), Ok(0));
+        assert_eq!(disk_no_args_prime_cache(), Ok(1));
+        assert_eq!(disk_no_args(), Ok(1));
+        assert_eq!(NO_ARGS_CALLS.load(SeqCst), 2);
+    }
+
+    static STR_CALLS: AtomicU32 = AtomicU32::new(0);
+    #[kash(disk)]
+    fn disk_str_len(s: &str) -> Result<usize, TestError> {
+        STR_CALLS.fetch_add(1, SeqCst);
+        Ok(s.len())
+    }
+
+    #[test]
+    fn str_arguments() {
+        DISK_STR_LEN.clear().unwrap();
+        assert_eq!(disk_str_len("abc"), Ok(3));
+        assert_eq!(disk_str_len(&String::from("abc")), Ok(3));
+        assert_eq!(disk_str_len("de"), Ok(2));
+        assert_eq!(STR_CALLS.load(SeqCst), 2);
+        assert_eq!(DISK_STR_LEN.get(&"abc".to_string()).unwrap(), Some(3));
+    }
+
     #[cfg(feature = "async")]
     mod async_fns {
         use super::*;
@@ -267,6 +300,27 @@ mod counted {
                     Err(TestError::Count(n))
                 }
             }
+        }
+
+        static NO_ARGS_CALLS: AtomicU32 = AtomicU32::new(0);
+        #[kash(disk)]
+        async fn async_disk_no_args() -> Result<u32, TestError> {
+            Ok(NO_ARGS_CALLS.fetch_add(1, SeqCst))
+        }
+
+        #[tokio::test]
+        async fn function_without_arguments() {
+            // the first call creates the cache; start from an empty one
+            async_disk_no_args().await.unwrap();
+            let cache = ASYNC_DISK_NO_ARGS.get().unwrap();
+            cache.clear().unwrap();
+            NO_ARGS_CALLS.store(10, SeqCst);
+
+            assert_eq!(async_disk_no_args().await, Ok(10));
+            assert_eq!(async_disk_no_args().await, Ok(10));
+            assert_eq!(async_disk_no_args_prime_cache().await, Ok(11));
+            assert_eq!(async_disk_no_args().await, Ok(11));
+            assert_eq!(NO_ARGS_CALLS.load(SeqCst), 12);
         }
 
         #[tokio::test]

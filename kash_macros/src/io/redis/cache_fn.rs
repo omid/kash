@@ -31,7 +31,7 @@ impl ToTokens for CacheFn<'_> {
         let inputs = &sig.inputs;
 
         let without_self_types = get_input_types(inputs);
-        let (_, without_self_names) = get_input_names(inputs);
+        let (maybe_with_self_names, without_self_names) = get_input_names(inputs);
 
         let fn_cache_ident = Ident::new(&format!("{}_get_cache_ident", fn_ident), fn_ident.span());
         let cache_ident = gen_cache_ident(&self.args.name, fn_ident);
@@ -92,7 +92,7 @@ impl ToTokens for CacheFn<'_> {
         };
         let function_call = gen_function_call(
             asyncness,
-            &without_self_names,
+            &maybe_with_self_names,
             call_prefix,
             no_cache_fn_ident,
         );

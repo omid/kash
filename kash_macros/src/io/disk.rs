@@ -14,6 +14,7 @@ pub(crate) fn kash(input: &ItemFn, args: &MacroArgs) -> proc_macro::TokenStream 
         // redb is sync
         is_async: false,
         create: gen_create(args, &cache_ident),
+        build_error: quote!(::kash::stores::DiskCacheBuildError),
     };
     super::common::kash(input, args, &store)
 }
@@ -43,6 +44,5 @@ fn gen_create(args: &MacroArgs, cache_ident: &Ident) -> TokenStream {
             .set_sync_to_disk_on_cache_change(#sync)
             #ttl #flush_every_ms #connection_config #dir
             .build()
-            .expect("error constructing DiskCache in #[kash] macro")
     }
 }

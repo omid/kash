@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `DiskCacheBuilder::set_connection_config` and `#[kash(disk(connection_config = ...))]` take a `redb::Builder` instead of a `sled::Config`.
   - `DiskCacheBuildError::ConnectionError` and `DiskCacheError::StorageError` wrap a `redb::Error`.
   - sled's `flush_every_ms` is now `DiskCacheBuilder::set_flush_every_ms` and `#[kash(disk(flush_every_ms = "Some(1000)"))]`, with the same default of 500ms: a background thread per cache writes the changes to disk that often.
+- Store errors no longer fail `disk` and `redis` cached functions: a failed read is a cache miss, and a failed write still returns the computed value. So their error types no longer need `From<DiskCacheError>` or `From<RedisCacheError>`.
+- The static of a sync `disk` or `redis` cache is a `kash::RetryLazy` instead of a `once_cell::sync::Lazy`, and no longer derefs to the cache: its `get()` returns the cache, or the error creating it failed with, e.g. `KASH_SLEEP_SECS.get()?.remove(&2)`.
+- The `async` feature enables `tokio`, for the cell that holds an async cache.
 
 ### Fixed
 
@@ -42,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Functions taking `&str`, `&[T]` or other borrowed unsized types did not compile; they are now keyed by the owned type, e.g. `String` and `Vec<T>`.
 - The docs listed an `ahash` feature that does not exist.
 - `DiskCache::remove_expired_entries` could delete a value that a concurrent `set` had just refreshed, and skipped entries it failed to read.
+- `#[kash(disk)]` on an `async fn` did not compile without the `tokio` feature, which only `redis_tokio` enabled.
+- A `disk` or `redis` cache that couldn't be created, e.g. because redis was down on the first call or another process had the disk cache open, made the cached function panic, and on every later call until the process restarted. The function now runs uncached, and the next call tries to create the cache again.
 
 ### Removed
 

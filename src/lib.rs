@@ -161,6 +161,33 @@ pub mod async_sync {
     pub use tokio::sync::OnceCell;
 }
 
+/// The static of a sync `disk` or `redis` cache. [`RetryLazy::get`] creates the cache on first
+/// use, and when that fails (e.g. redis is down), tries again on the next use.
+pub struct RetryLazy<T, E> {
+    cell: once_cell::sync::OnceCell<T>,
+    create: fn() -> Result<T, E>,
+}
+
+impl<T, E> RetryLazy<T, E> {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn new(create: fn() -> Result<T, E>) -> Self {
+        Self {
+            cell: once_cell::sync::OnceCell::new(),
+            create,
+        }
+    }
+
+    /// The cache, created now if it isn't yet
+    ///
+    /// # Errors
+    ///
+    /// The error creating the cache failed with. The next call tries to create it again.
+    pub fn get(&self) -> Result<&T, E> {
+        self.cell.get_or_try_init(self.create)
+    }
+}
+
 /// Cache operations on an io-connected store
 pub trait IOKash<K, V> {
     type Error;

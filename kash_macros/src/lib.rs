@@ -50,6 +50,11 @@ use syn::{ItemFn, parse_macro_input};
 /// - If your function returns a `Result`:
 ///   - In cases you define `result` in `kash`, the `Err` variant can be anything.
 ///   - But in cases you want to cache the `Err` variant too (by _not_ defining `result` in `kash`), the error type must be `Clone`able. So in this case, you may need to `Arc` your error type.
+/// - `disk` and `redis` caches don't fail the function when their store does: a failed read is a cache miss, and
+///   a failed write still returns the computed value. Nor does a cache that can't be created, e.g. as redis is
+///   down or another process has the disk cache open: the function runs uncached, and the next call tries to
+///   create the cache again. The `get()` of a sync cache's static returns the cache, or the error creating it
+///   failed with.
 ///
 #[proc_macro_attribute]
 pub fn kash(args: TokenStream, input: TokenStream) -> TokenStream {

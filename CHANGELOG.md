@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A stored value that can't be decoded (e.g. after the value type changed) is now a cache miss in disk and redis caches, instead of an error on every call. `DiskCache::remove_expired_entries` removes such values too.
 - `disk` and `redis` caches of functions with more than one argument now ask for a `key` in a clear compile error, instead of failing on a missing `Display`/`ToString` for the argument tuple.
 - Document that the default key of `in_impl` methods leaves `self` out.
+- Faster `#[kash]` functions: the generated code builds the key once, and returns disk and redis hits without a clone.
 - `make ci` runs the tests once, through `make coverage`.
 
 ### Fixed

@@ -1,17 +1,63 @@
 pub mod macro_args;
 pub mod no_cache_fn;
 
-use crate::common::macro_args::KeyArgs;
+use crate::common::macro_args::{KeyArgs, MacroArgs};
 use proc_macro2::{Ident, TokenStream};
 use quote::{ToTokens, quote};
 use std::ops::Deref;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
-use syn::{Expr, FnArg, Pat, PatType, Type, parse_str};
+use syn::{Expr, FnArg, GenericArgument, Pat, PatType, PathArguments, Signature, Type, parse_str};
 
 pub(super) fn gen_cache_ident(name: &Option<String>, fn_ident: &Ident) -> Ident {
     let name = name.clone().unwrap_or(fn_ident.to_string()).to_uppercase();
     Ident::new(&name, fn_ident.span())
+}
+
+/// `{fn_ident}_{suffix}`, e.g. `fib_no_cache`
+pub(super) fn suffixed_ident(fn_ident: &Ident, suffix: &str) -> Ident {
+    Ident::new(&format!("{fn_ident}_{suffix}"), fn_ident.span())
+}
+
+/// The cache static, or in an `impl` block, the call of the fn that holds it
+pub(super) fn gen_local_cache(args: &MacroArgs, fn_ident: &Ident) -> TokenStream {
+    if args.in_impl {
+        let fn_cache_ident = suffixed_ident(fn_ident, "get_cache_ident");
+        quote! { Self::#fn_cache_ident() }
+    } else {
+        let cache_ident = gen_cache_ident(&args.name, fn_ident);
+        quote! { #cache_ident }
+    }
+}
+
+/// The call of the original function, `{fn}_no_cache`
+pub(super) fn gen_function_call(sig: &Signature, in_impl: bool) -> TokenStream {
+    let call_prefix = if in_impl { quote!(Self::) } else { quote!() };
+    let no_cache_fn_ident = suffixed_ident(&sig.ident, "no_cache");
+    let (maybe_with_self_names, _) = get_input_names(&sig.inputs);
+    let may_await = gen_await(sig.asyncness.is_some());
+    quote! { #call_prefix #no_cache_fn_ident(#(#maybe_with_self_names),*) #may_await }
+}
+
+/// `.await`, if `is_async`
+pub(super) fn gen_await(is_async: bool) -> TokenStream {
+    if is_async { quote!(.await) } else { quote!() }
+}
+
+pub(super) fn parse_expr(expr: &str, what: &str) -> Expr {
+    parse_str::<Expr>(expr).unwrap_or_else(|_| panic!("unable to parse {what}"))
+}
+
+/// `T` of `Wrapper<T, ..>`, e.g. the `Ok` type of a `Result`
+pub(super) fn first_type_arg(ty: &Type) -> Option<&Type> {
+    let Type::Path(path) = ty else { return None };
+    let PathArguments::AngleBracketed(args) = &path.path.segments.last()?.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    }
 }
 
 pub(super) fn match_pattern_type(pat_type: &PatType) -> Box<Pat> {
@@ -41,8 +87,7 @@ pub(super) fn make_cache_key_type(
 
         let key_expr = parse_str::<Expr>(&key.expr).expect("unable to parse key expr");
 
-        // parenthesized, as callers prefix it, e.g. `&a + b` would be `(&a) + b`
-        (quote! {#key_ty}, quote! {(#key_expr)})
+        (quote! {#key_ty}, quote! {#key_expr})
     } else {
         // `to_owned` also keys borrowed unsized arguments, e.g. a `&str` as a `String`
         let input_tys = input_tys
@@ -53,19 +98,6 @@ pub(super) fn make_cache_key_type(
             quote! {(#(#input_tys),*)},
             quote! {(#(#input_names.to_owned()),*)},
         )
-    }
-}
-
-// io stores need a string-like key, which `()` is not, so a function without arguments gets a fixed one
-pub(super) fn make_io_cache_key_type(
-    key: &Option<KeyArgs>,
-    input_tys: Vec<Type>,
-    input_names: &Vec<TokenStream>,
-) -> (TokenStream, TokenStream) {
-    if key.is_none() && input_tys.is_empty() {
-        (quote! { &'static str }, quote! { "" })
-    } else {
-        make_cache_key_type(key, input_tys, input_names)
     }
 }
 

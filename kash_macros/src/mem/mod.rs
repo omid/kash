@@ -1,25 +1,24 @@
-use crate::common::macro_args::MacroArgs;
-use crate::common::no_cache_fn::NoCacheFn;
-use crate::mem::cache_fn::CacheFn;
-use crate::mem::prime_fn::PrimeFn;
-use crate::mem::ty::CacheType;
-use proc_macro::TokenStream;
-use proc_macro2::{Ident, TokenStream as TokenStream2};
-use quote::quote;
-use syn::{ItemFn, PathArguments, ReturnType, Type};
+//! `#[kash]`: in-memory caches, backed by moka.
 
-pub mod cache_fn;
-pub mod prime_fn;
-pub mod ty;
+mod cache_fn;
+mod prime_fn;
+mod ty;
+
+use crate::common::macro_args::MacroArgs;
+use crate::common::no_cache_fn::gen_no_cache_fn;
+use crate::common::{get_input_names, get_input_types, make_cache_key_type};
+use proc_macro::TokenStream;
+use proc_macro2::TokenStream as TokenStream2;
+use quote::quote;
+use syn::{ItemFn, Signature};
 
 pub(super) fn kash(input: &ItemFn, args: &MacroArgs) -> TokenStream {
-    let no_cache_fn = NoCacheFn::new(input);
-    let prime_fn = PrimeFn::new(input, args);
-    let cache_fn = CacheFn::new(input, args);
-    let cache_type = CacheType::new(input, args);
-
+    let cache_static = ty::gen_cache_static(input, args);
+    let no_cache_fn = gen_no_cache_fn(input);
+    let prime_fn = prime_fn::gen_prime_fn(input, args);
+    let cache_fn = cache_fn::gen_cache_fn(input, args);
     quote! {
-        #cache_type
+        #cache_static
         #no_cache_fn
         #prime_fn
         #cache_fn
@@ -27,80 +26,19 @@ pub(super) fn kash(input: &ItemFn, args: &MacroArgs) -> TokenStream {
     .into()
 }
 
-fn gen_set_cache_block(
-    local_cache: &TokenStream2,
-    result: bool,
-    option: bool,
-    may_await: &TokenStream2,
-) -> TokenStream2 {
-    match (result, option) {
-        (false, false) => {
-            quote! { #local_cache.insert(kash_key, kash_result.clone())#may_await; }
-        }
-        (true, false) => {
-            quote! {
-                if let Ok(kash_result) = &kash_result {
-                    #local_cache.insert(kash_key, kash_result.clone())#may_await;
-                }
-            }
-        }
-        (false, true) => {
-            quote! {
-                if let Some(kash_result) = &kash_result {
-                    #local_cache.insert(kash_key, kash_result.clone())#may_await;
-                }
-            }
-        }
-        _ => unreachable!("All errors should be handled in the `MacroArgs` validation methods"),
-    }
+/// The key's type, and the expression that builds it from the arguments
+fn gen_key(sig: &Signature, args: &MacroArgs) -> (TokenStream2, TokenStream2) {
+    let (_, without_self_names) = get_input_names(&sig.inputs);
+    make_cache_key_type(&args.key, get_input_types(&sig.inputs), &without_self_names)
 }
 
-// Find the type of the value to store.
-// Normally it's the same as the return type of the functions, but
-// for Options and Results it's the (first) inner type. So for
-// Option<u32>, store u32, for Result<i32, String>, store i32, etc.
-fn gen_cache_value_type(result: bool, option: bool, output: &ReturnType) -> TokenStream2 {
-    match (result, option) {
-        (false, false) => match &output {
-            ReturnType::Default => quote! {()},
-            ReturnType::Type(_, key) => quote! {#key},
-        },
-        (true, true) => {
-            unreachable!("All errors should be handled in the `MacroArgs` validation methods")
-        }
-        _ => match output.clone() {
-            ReturnType::Default => {
-                panic!("Function must return something for `result` or `option` attributes")
-            }
-            ReturnType::Type(_, ty) => {
-                if let Type::Path(typepath) = *ty {
-                    let segments = typepath.path.segments;
-                    if let PathArguments::AngleBracketed(brackets) =
-                        &segments.last().unwrap().arguments
-                    {
-                        let inner_ty = brackets.args.first().unwrap();
-                        quote! {#inner_ty}
-                    } else {
-                        panic!(
-                            "Function return type has no inner type, you should remove `result` or `option`"
-                        )
-                    }
-                } else {
-                    panic!("Function return type is too complex")
-                }
-            }
-        },
-    }
-}
-
-fn gen_local_cache(
-    in_impl: bool,
-    fn_cache_ident: Ident,
-    cache_ident: Ident,
-) -> proc_macro2::TokenStream {
-    if in_impl {
-        quote! {Self:: #fn_cache_ident()}
+/// What a cached value is returned in: `Ok` with `result`, `Some` with `option`
+fn gen_wrap(args: &MacroArgs) -> TokenStream2 {
+    if args.result {
+        quote!(Ok)
+    } else if args.option {
+        quote!(Some)
     } else {
-        quote! {#cache_ident}
+        quote!()
     }
 }

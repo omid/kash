@@ -3,7 +3,6 @@ mod io;
 mod mem;
 
 use crate::common::macro_args::MacroArgs;
-use io::{disk, redis};
 use proc_macro::TokenStream;
 use syn::{ItemFn, parse_macro_input};
 
@@ -52,23 +51,20 @@ use syn::{ItemFn, parse_macro_input};
 #[proc_macro_attribute]
 pub fn kash(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = match MacroArgs::try_from(args) {
-        Ok(v) => v,
-        Err(e) => {
-            return TokenStream::from(darling::Error::from(e).write_errors());
-        }
+        Ok(args) => args,
+        Err(e) => return e.write_errors().into(),
     };
 
     let input = parse_macro_input!(input as ItemFn);
 
-    match args.validate(&input).map_err(|e| e.write_errors()) {
-        Ok(_) => {}
-        Err(e) => return e.into(),
-    };
+    if let Err(e) = args.validate(&input) {
+        return e.write_errors().into();
+    }
 
     if args.redis.is_some() {
-        redis::kash(&input, &args)
+        io::redis::kash(&input, &args)
     } else if args.disk.is_some() {
-        disk::kash(&input, &args)
+        io::disk::kash(&input, &args)
     } else {
         mem::kash(&input, &args)
     }

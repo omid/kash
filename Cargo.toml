@@ -32,7 +32,7 @@ categories = ["caching", "data-structures"]
 keywords = ["cache", "caching", "memoize", "redis", "disk"]
 license = "MIT"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.100"
 
 [features]
 default = ["moka/sync"]
@@ -51,7 +51,6 @@ redis_tokio = [
     "async",
     "redis/aio",
     "redis/tokio-comp",
-    "redis/tls",
     "redis/tokio-native-tls-comp",
     "tokio",
 ]
@@ -75,7 +74,7 @@ moka = "0.12"
 # moka = { version = "0.12" , path = "../moka/" }
 once_cell = "1"
 r2d2 = { version = "0.8", optional = true }
-redis = { version = "0.32", features = ["r2d2"], optional = true }
+redis = { version = "1.8", features = ["r2d2"], optional = true }
 rmp-serde = { version = "1.1", optional = true }
 serde = { version = "1.0", features = ["derive"], optional = true }
 sled = { version = "0.34", optional = true }
@@ -116,7 +115,7 @@ required-features = ["disk_store"]
 [lints.rust]
 unsafe_code = { level = "forbid", priority = 2 }
 rust_2018_idioms = "deny"
-nonstandard-style = "deny"
+nonstandard_style = "deny"
 future_incompatible = "deny"
 #missing_docs = { level = "warn", priority = -1 }
 

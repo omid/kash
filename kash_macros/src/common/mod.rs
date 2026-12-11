@@ -101,21 +101,13 @@ pub(super) fn get_input_names(
     (maybe_with_self_names, without_self_names)
 }
 
-// pull out the names and types of the function inputs
-pub(super) fn get_input_types(inputs: &Punctuated<FnArg, Comma>) -> (Vec<Type>, Vec<Type>) {
-    let maybe_with_self_types = inputs
-        .iter()
-        .map(|input| match input {
-            FnArg::Receiver(r) => *r.ty.clone(),
-            FnArg::Typed(pat_type) => *pat_type.ty.clone(),
-        })
-        .collect();
-    let without_self_types = inputs
+// pull out the types of the function inputs, without `self`
+pub(super) fn get_input_types(inputs: &Punctuated<FnArg, Comma>) -> Vec<Type> {
+    inputs
         .iter()
         .filter_map(|input| match input {
             FnArg::Receiver(_) => None,
             FnArg::Typed(pat_type) => Some(*pat_type.ty.clone()),
         })
-        .collect();
-    (maybe_with_self_types, without_self_types)
+        .collect()
 }

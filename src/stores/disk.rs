@@ -167,14 +167,12 @@ where
         let now = SystemTime::now();
 
         for (key, value) in self.connection.iter().flatten() {
-            if let Ok(kash) = rmp_serde::from_slice::<KashDiskValue<V>>(&value) {
-                if let Some(lifetime_seconds) = self.seconds {
-                    if now.duration_since(kash.created_at).unwrap_or_default()
-                        >= Duration::from_secs(lifetime_seconds)
-                    {
-                        self.connection.remove(key)?;
-                    }
-                }
+            if let Ok(kash) = rmp_serde::from_slice::<KashDiskValue<V>>(&value)
+                && let Some(lifetime_seconds) = self.seconds
+                && now.duration_since(kash.created_at).unwrap_or_default()
+                    >= Duration::from_secs(lifetime_seconds)
+            {
+                self.connection.remove(key)?;
             }
         }
 

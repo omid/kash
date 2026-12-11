@@ -1,13 +1,13 @@
 #![allow(clippy::expect_used)]
 use crate::IOKash;
 use directories::BaseDirs;
-use instant::Duration;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sled::Db;
 use std::marker::PhantomData;
 use std::path::Path;
-use std::{path::PathBuf, time::SystemTime};
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 use thiserror::Error;
 
 pub struct DiskCacheBuilder<K, V> {
@@ -23,11 +23,6 @@ pub struct DiskCacheBuilder<K, V> {
 pub enum DiskCacheBuildError {
     #[error("Storage connection error")]
     ConnectionError(#[from] sled::Error),
-    #[error("Connection string not specified or invalid in env var {env_key:?}: {error:?}")]
-    MissingPath {
-        env_key: String,
-        error: std::env::VarError,
-    },
 }
 
 static DISK_FILE_PREFIX: &str = "kash_disk_cache";
@@ -131,7 +126,6 @@ where
         Ok(DiskCache {
             seconds: self.seconds,
             sync_to_disk_on_cache_change: self.sync_to_disk_on_cache_change,
-            version: DISK_FILE_VERSION,
             path,
             connection,
             _phantom: self._phantom,
@@ -143,8 +137,6 @@ where
 pub struct DiskCache<K, V> {
     pub(super) seconds: Option<u64>,
     sync_to_disk_on_cache_change: bool,
-    #[allow(unused)]
-    version: u64,
     #[allow(unused)]
     path: PathBuf,
     connection: Db,
@@ -208,8 +200,6 @@ fn live_value<V: DeserializeOwned>(
 pub enum DiskCacheError {
     #[error("Storage error")]
     StorageError(#[from] sled::Error),
-    #[error("Error deserializing cached value")]
-    CacheDeserializationError(#[from] rmp_serde::decode::Error),
     #[error("Error serializing cached value")]
     CacheSerializationError(#[from] rmp_serde::encode::Error),
 }
@@ -238,22 +228,26 @@ where
 
     fn get(&self, k: &K) -> Result<Option<V>, DiskCacheError> {
         let key = k.to_string();
-        let now = SystemTime::now();
-        // drops the stored value if it is dead
-        let update = |old: Option<&[u8]>| {
-            let old = old?;
-            live_value::<V>(self.seconds, now, old).map(|_| old.to_vec())
+        let Some(data) = self.connection.get(&key)? else {
+            return Ok(None);
         };
-
-        let data = self.connection.update_and_fetch(key, update)?;
-        Ok(data.and_then(|data| live_value(None, now, &data)))
+        let value = live_value(self.seconds, SystemTime::now(), &data);
+        if value.is_none() {
+            // drop the dead value, unless a concurrent `set` replaced it meanwhile
+            let _ = self
+                .connection
+                .compare_and_swap(&key, Some(&data), None::<&[u8]>)?;
+        }
+        Ok(value)
     }
 
     fn set(&self, k: K, v: V) -> Result<Option<V>, DiskCacheError> {
         let key = k.to_string();
         let value = rmp_serde::to_vec(&KashDiskValue::new(v))?;
 
-        let result = (self.connection.insert(key, value)?)
+        let result = self
+            .connection
+            .insert(key, value)?
             .and_then(|data| live_value(self.seconds, SystemTime::now(), &data));
 
         if self.sync_to_disk_on_cache_change {
@@ -265,7 +259,9 @@ where
 
     fn remove(&self, k: &K) -> Result<Option<V>, DiskCacheError> {
         let key = k.to_string();
-        let result = (self.connection.remove(key)?)
+        let result = self
+            .connection
+            .remove(key)?
             .and_then(|data| live_value(self.seconds, SystemTime::now(), &data));
 
         if self.sync_to_disk_on_cache_change {
@@ -290,9 +286,7 @@ where
     }
 
     fn set_ttl(&mut self, seconds: u64) -> Option<u64> {
-        let old = self.seconds;
-        self.seconds = Some(seconds);
-        old
+        self.seconds.replace(seconds)
     }
 
     fn unset_ttl(&mut self) -> Option<u64> {
@@ -345,10 +339,7 @@ mod test_DiskCache {
     #[googletest::test]
     fn cache_get_after_cache_remove_returns_none() {
         let tmp_dir = temp_dir!();
-        let cache: DiskCache<u32, u32> = DiskCache::new("test-cache")
-            .set_disk_directory(tmp_dir.path())
-            .build()
-            .unwrap();
+        let cache = cache_in(&tmp_dir, None);
 
         let kash = cache.get(&TEST_KEY).unwrap();
         assert_that!(
@@ -390,10 +381,7 @@ mod test_DiskCache {
     #[googletest::test]
     fn cache_get_after_cache_clear_returns_none() {
         let tmp_dir = temp_dir!();
-        let cache: DiskCache<u32, u32> = DiskCache::new("test-cache")
-            .set_disk_directory(tmp_dir.path())
-            .build()
-            .unwrap();
+        let cache = cache_in(&tmp_dir, None);
 
         let kash = cache.get(&TEST_KEY).unwrap();
         assert_that!(
@@ -430,11 +418,7 @@ mod test_DiskCache {
     #[googletest::test]
     fn values_expire_when_lifespan_elapses_returning_none() {
         let tmp_dir = temp_dir!();
-        let cache: DiskCache<u32, u32> = DiskCache::new("test-cache")
-            .set_disk_directory(tmp_dir.path())
-            .set_ttl(LIFE_SPAN_2_SECS)
-            .build()
-            .unwrap();
+        let cache = cache_in(&tmp_dir, Some(LIFE_SPAN_2_SECS));
 
         assert_that!(
             cache.get(&TEST_KEY),
@@ -467,11 +451,7 @@ mod test_DiskCache {
     fn set_lifespan_to_a_different_lifespan_is_respected() {
         // COPY PASTE of [values_expire_when_lifespan_elapses_returning_none]
         let tmp_dir = temp_dir!();
-        let mut cache: DiskCache<u32, u32> = DiskCache::new("test-cache")
-            .set_disk_directory(tmp_dir.path())
-            .set_ttl(LIFE_SPAN_2_SECS)
-            .build()
-            .unwrap();
+        let mut cache = cache_in(&tmp_dir, Some(LIFE_SPAN_2_SECS));
 
         assert_that!(
             cache.get(&TEST_KEY),
@@ -590,6 +570,16 @@ mod test_DiskCache {
         .unwrap()
     }
 
+    /// Stores a value as if it was set long ago, so any ttl has expired
+    fn insert_old(cache: &DiskCache<u32, u32>, key: u32, value: u32) {
+        let old = KashDiskValue {
+            value,
+            created_at: std::time::UNIX_EPOCH,
+        };
+        let bytes = rmp_serde::to_vec(&old).unwrap();
+        cache.connection().insert(key.to_string(), bytes).unwrap();
+    }
+
     /// Bytes that are not a `KashDiskValue<u32>`: random garbage, and a valid value of another type
     fn undecodable() -> [Vec<u8>; 2] {
         [
@@ -629,9 +619,8 @@ mod test_DiskCache {
     fn expired_values_are_not_returned_by_set_or_remove() {
         let tmp_dir = temp_dir!();
         let cache = cache_in(&tmp_dir, Some(LIFE_SPAN_1_SEC));
-        cache.set(TEST_KEY, TEST_VAL).unwrap();
-        cache.set(TEST_KEY_1, TEST_VAL_1).unwrap();
-        sleep(Duration::from_millis(1100));
+        insert_old(&cache, TEST_KEY, TEST_VAL);
+        insert_old(&cache, TEST_KEY_1, TEST_VAL_1);
 
         assert_that!(cache.set(TEST_KEY, TEST_VAL_1), ok(none()));
         assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL_1))));
@@ -650,8 +639,7 @@ mod test_DiskCache {
         assert_that!(cache.set_ttl(LIFE_SPAN_2_SECS), none());
 
         cache.unset_ttl();
-        cache.set(TEST_KEY, TEST_VAL).unwrap();
-        sleep(Duration::from_millis(1100));
+        insert_old(&cache, TEST_KEY, TEST_VAL);
         assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
         assert_that!(cache.set(TEST_KEY, TEST_VAL_1), ok(some(eq(&TEST_VAL))));
     }
@@ -660,8 +648,8 @@ mod test_DiskCache {
     fn ttl_applies_to_values_stored_before_it_was_set() {
         let tmp_dir = temp_dir!();
         let mut cache = cache_in(&tmp_dir, None);
-        cache.set(TEST_KEY, TEST_VAL).unwrap();
-        sleep(Duration::from_millis(1100));
+        insert_old(&cache, TEST_KEY, TEST_VAL);
+        assert_that!(cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
         cache.set_ttl(LIFE_SPAN_1_SEC);
         assert_that!(cache.get(&TEST_KEY), ok(none()));
     }
@@ -676,8 +664,7 @@ mod test_DiskCache {
                 .set_sync_to_disk_on_cache_change(sync)
                 .build()
                 .unwrap();
-            cache.set(TEST_KEY, TEST_VAL).unwrap();
-            sleep(Duration::from_millis(1100));
+            insert_old(&cache, TEST_KEY, TEST_VAL);
             cache.set(TEST_KEY_1, TEST_VAL_1).unwrap();
 
             cache.remove_expired_entries().unwrap();

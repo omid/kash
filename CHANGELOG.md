@@ -30,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `DiskCache::connection()` and `connection_mut()` return a `redb::Database`.
   - `DiskCacheBuilder::set_connection_config` and `#[kash(disk(connection_config = ...))]` take a `redb::Builder` instead of a `sled::Config`.
   - `DiskCacheBuildError::ConnectionError` and `DiskCacheError::StorageError` wrap a `redb::Error`.
-  - sled's `flush_every_ms` is now `DiskCacheBuilder::set_flush_every_ms` and `#[kash(disk(flush_every_ms = "Some(1000)"))]`, with the same default of 500ms. A change is written to disk at once when the last write to disk was that long ago, otherwise with the next such change or when the cache is dropped; sled wrote on a background timer.
+  - sled's `flush_every_ms` is now `DiskCacheBuilder::set_flush_every_ms` and `#[kash(disk(flush_every_ms = "Some(1000)"))]`, with the same default of 500ms: a background thread per cache writes the changes to disk that often.
 
 ### Fixed
 

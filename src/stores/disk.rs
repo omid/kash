@@ -9,8 +9,11 @@ use serde::de::DeserializeOwned;
 use std::marker::PhantomData;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime};
 use thiserror::Error;
 
 pub struct DiskCacheBuilder<K, V> {
@@ -77,15 +80,15 @@ where
         self
     }
 
-    /// Specify how often, in milliseconds, cache changes are written to disk. Default `Some(500)`.
+    /// Specify how often, in milliseconds, a background thread writes cache changes to disk.
+    /// Default `Some(500)`.
     ///
-    /// A change is written to disk at once when the last write to disk was this long ago. The
-    /// changes in between are written with the next such change, or when the cache is dropped. So
-    /// a crash, or the exit of a process that never drops the cache (like the static of a
-    /// `#[kash(disk)]` function), loses the changes of up to this long.
+    /// The changes in between are written when the cache is dropped too. So a crash, or the exit
+    /// of a process that never drops the cache (like the static of a `#[kash(disk)]` function),
+    /// loses the changes of up to this long.
     ///
-    /// With `None`, changes are only written when the cache is dropped, or with
-    /// [`DiskCacheBuilder::set_sync_to_disk_on_cache_change`].
+    /// With `None`, there's no thread, and changes are only written when the cache is dropped, or
+    /// with [`DiskCacheBuilder::set_sync_to_disk_on_cache_change`].
     #[must_use]
     pub fn set_flush_every_ms(mut self, flush_every_ms: Option<u64>) -> Self {
         self.flush_every_ms = flush_every_ms;
@@ -139,8 +142,9 @@ where
             sync_to_disk_on_cache_change: self.sync_to_disk_on_cache_change,
             flush_every: self.flush_every_ms.map(Duration::from_millis),
             path,
-            connection,
-            last_sync: Mutex::new(Instant::now()),
+            flusher: Mutex::new(None),
+            connection: Arc::new(connection),
+            pending: Arc::default(),
             _phantom: self._phantom,
         })
     }
@@ -163,10 +167,58 @@ pub struct DiskCache<K, V> {
     flush_every: Option<Duration>,
     #[allow(unused)]
     path: PathBuf,
-    connection: Database,
-    /// When a change was last written to disk
-    last_sync: Mutex<Instant>,
+    /// Started by the first change; declared before `connection`, so it's stopped before the
+    /// database closes
+    flusher: Mutex<Option<Flusher>>,
+    connection: Arc<Database>,
+    /// Whether changes are waiting for the flusher
+    pending: Arc<AtomicBool>,
     _phantom: PhantomData<(K, V)>,
+}
+
+/// A thread that writes pending changes to disk every `every`, until it's dropped
+struct Flusher {
+    stop: Option<mpsc::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Flusher {
+    fn start(
+        db: Weak<Database>,
+        pending: Arc<AtomicBool>,
+        every: Duration,
+    ) -> std::io::Result<Self> {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let thread = thread::Builder::new()
+            .name("kash-disk-flush".into())
+            .spawn(move || {
+                while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(every) {
+                    if pending.swap(false, Ordering::AcqRel) {
+                        let flushed = db.upgrade().is_some_and(|db| flush(&db).is_ok());
+                        // on an error, try again on the next tick; dropping the cache writes them too
+                        pending.fetch_or(!flushed, Ordering::AcqRel);
+                    }
+                }
+            })?;
+        Ok(Self {
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Flusher {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Writes all changes so far to disk, as a commit with the default, immediate durability does
+fn flush(db: &Database) -> Result<(), redb::Error> {
+    Ok(db.begin_write()?.commit()?)
 }
 
 impl<K, V> DiskCache<K, V>
@@ -196,7 +248,12 @@ where
 
     /// Provide mutable access to the underlying [`Database`], e.g. to compact it
     pub fn connection_mut(&mut self) -> &mut Database {
-        &mut self.connection
+        // the flusher's handle on the database rules out `&mut`; the next change restarts it
+        *self
+            .flusher
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        Arc::get_mut(&mut self.connection).expect("only the disk cache holds its database")
     }
 
     fn read(&self, key: &str) -> Result<Option<Vec<u8>>, redb::Error> {
@@ -204,33 +261,38 @@ where
         Ok(table.get(key)?.map(|data| data.value().to_vec()))
     }
 
-    /// Runs `change` in a write transaction, see [`DiskCacheBuilder::set_sync_to_disk_on_cache_change`]
-    /// for when it's written to disk
+    /// Runs `change` in a write transaction, written to disk at once with
+    /// [`DiskCacheBuilder::set_sync_to_disk_on_cache_change`], otherwise by the flusher
     fn write<T>(
         &self,
         change: impl FnOnce(&mut KashTable<'_>) -> Result<T, StorageError>,
     ) -> Result<T, redb::Error> {
         let mut tx = self.connection.begin_write()?;
-        tx.set_durability(self.durability())?;
+        if !self.sync_to_disk_on_cache_change {
+            tx.set_durability(Durability::None)?;
+        }
         let result = change(&mut tx.open_table(TABLE)?)?;
         tx.commit()?;
+        if !self.sync_to_disk_on_cache_change {
+            self.flush_later();
+        }
         Ok(result)
     }
 
-    fn durability(&self) -> Durability {
-        let mut last_sync = self
-            .last_sync
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if self.sync_to_disk_on_cache_change
-            || self
-                .flush_every
-                .is_some_and(|every| last_sync.elapsed() >= every)
-        {
-            *last_sync = Instant::now();
-            Durability::Immediate
-        } else {
-            Durability::None
+    fn flush_later(&self) {
+        let Some(every) = self.flush_every else {
+            return;
+        };
+        self.pending.store(true, Ordering::Release);
+        let mut flusher = self.flusher.lock().unwrap_or_else(PoisonError::into_inner);
+        if flusher.is_none() {
+            // if no thread can start, the changes are written when the cache is dropped
+            *flusher = Flusher::start(
+                Arc::downgrade(&self.connection),
+                Arc::clone(&self.pending),
+                every,
+            )
+            .ok();
         }
     }
 }
@@ -1026,7 +1088,6 @@ mod test_DiskCache {
             use super::when_no_auto_flushing::clone_cache_to_new_location_no_flushing;
 
             const CACHE_NAME: &str = "test-cache";
-            const A_MINUTE: Duration = Duration::from_secs(60);
 
             fn cache_flushing_every(
                 tmp_dir: &TempDir,
@@ -1039,49 +1100,74 @@ mod test_DiskCache {
                     .unwrap()
             }
 
-            /// Makes the last write to disk look `ago` old
-            fn last_write_to_disk_was(cache: &DiskCache<u32, u32>, ago: Duration) {
-                *cache.last_sync.lock().unwrap() = Instant::now().checked_sub(ago).unwrap();
+            /// `TEST_KEY`'s value in a copy of the cache's file, as a crash would leave it
+            fn on_disk(cache: &DiskCache<u32, u32>) -> Option<u32> {
+                let copied_cache_tmp_dir = temp_dir!(no_exist);
+                clone_cache_to_new_location_no_flushing(
+                    CACHE_NAME,
+                    cache,
+                    copied_cache_tmp_dir.path(),
+                )
+                .get(&TEST_KEY)
+                .unwrap()
+            }
+
+            /// `TEST_KEY`'s value on disk, once the flusher wrote `expected`, or after 5s
+            fn on_disk_eventually(
+                cache: &DiskCache<u32, u32>,
+                expected: Option<u32>,
+            ) -> Option<u32> {
+                for _ in 0..500 {
+                    if on_disk(cache) == expected {
+                        break;
+                    }
+                    sleep(Duration::from_millis(10));
+                }
+                on_disk(cache)
             }
 
             #[googletest::test]
-            fn writes_changes_with_the_first_change_after_flush_every_ms() {
+            fn changes_wait_for_the_flusher() {
                 let tmp_dir = temp_dir!();
-                let copied_cache_tmp_dir = temp_dir!(no_exist);
-                let cache = cache_flushing_every(&tmp_dir, Some(60_000));
-
-                // within a minute of the last write to disk, so not written
+                let cache = cache_flushing_every(&tmp_dir, Some(3_600_000));
                 cache.set(TEST_KEY, TEST_VAL).unwrap();
-                last_write_to_disk_was(&cache, A_MINUTE);
-                // written to disk, with the change before it
-                cache.set(TEST_KEY_1, TEST_VAL_1).unwrap();
-                // within a minute of that write, so not written
+                assert_that!(on_disk(&cache), none());
+            }
+
+            #[googletest::test]
+            fn the_flusher_writes_changes_without_another_change() {
+                let tmp_dir = temp_dir!();
+                let cache = cache_flushing_every(&tmp_dir, Some(20));
+                cache.set(TEST_KEY, TEST_VAL).unwrap();
+                assert_that!(
+                    on_disk_eventually(&cache, Some(TEST_VAL)),
+                    some(eq(TEST_VAL))
+                );
+
                 cache.remove(&TEST_KEY).unwrap();
-
-                let recovered_cache = clone_cache_to_new_location_no_flushing(
-                    CACHE_NAME,
-                    &cache,
-                    copied_cache_tmp_dir.path(),
-                );
-                assert_that!(recovered_cache.get(&TEST_KEY), ok(some(eq(&TEST_VAL))));
-                assert_that!(recovered_cache.get(&TEST_KEY_1), ok(some(eq(&TEST_VAL_1))));
+                assert_that!(on_disk_eventually(&cache, None), none());
             }
 
             #[googletest::test]
-            fn none_never_writes_changes_however_long_ago_the_last_write_was() {
+            fn the_next_change_restarts_the_flusher_after_connection_mut() {
                 let tmp_dir = temp_dir!();
-                let copied_cache_tmp_dir = temp_dir!(no_exist);
-                let cache = cache_flushing_every(&tmp_dir, None);
-
-                last_write_to_disk_was(&cache, A_MINUTE);
+                let mut cache = cache_flushing_every(&tmp_dir, Some(20));
+                cache.set(TEST_KEY_1, TEST_VAL_1).unwrap();
+                cache.connection_mut();
                 cache.set(TEST_KEY, TEST_VAL).unwrap();
-
-                let recovered_cache = clone_cache_to_new_location_no_flushing(
-                    CACHE_NAME,
-                    &cache,
-                    copied_cache_tmp_dir.path(),
+                assert_that!(
+                    on_disk_eventually(&cache, Some(TEST_VAL)),
+                    some(eq(TEST_VAL))
                 );
-                assert_that!(recovered_cache.get(&TEST_KEY), ok(none()));
+            }
+
+            #[googletest::test]
+            fn none_never_writes_changes() {
+                let tmp_dir = temp_dir!();
+                let cache = cache_flushing_every(&tmp_dir, None);
+                cache.set(TEST_KEY, TEST_VAL).unwrap();
+                sleep(Duration::from_millis(600));
+                assert_that!(on_disk(&cache), none());
             }
 
             #[googletest::test]

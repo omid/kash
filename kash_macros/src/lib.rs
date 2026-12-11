@@ -37,8 +37,8 @@ use syn::{ItemFn, parse_macro_input};
 /// - `disk`: (optional) Store cached values on disk.
 ///   - `dir`: (optional, string) Specify directory of `disk` cache
 ///   - `sync_to_disk_on_cache_change`: (optional) Specify whether to write each change to disk at once.
-///   - `flush_every_ms`: (optional, string expr) An `Option<u64>` of how often, in milliseconds, changes are
-///     written to disk otherwise. Default `Some(500)`. With `None`, they're only written with
+///   - `flush_every_ms`: (optional, string expr) An `Option<u64>` of how often, in milliseconds, a background
+///     thread writes changes to disk otherwise. Default `Some(500)`. With `None`, they're only written with
 ///     `sync_to_disk_on_cache_change`, as the cache of a `#[kash]` function is never dropped.
 ///     See the docs of `kash::stores::DiskCacheBuilder::set_flush_every_ms` for more info.
 ///   - `connection_config`: (optional, string expr) Specify an expression which returns a `redb::Builder`

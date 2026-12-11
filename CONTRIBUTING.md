@@ -13,6 +13,8 @@ Thanks for contributing!
   cargo-llvm-cov`), for `make coverage`, which `make ci` runs
 - [`cargo-audit`](https://crates.io/crates/cargo-audit) (`cargo install
   cargo-audit`), for `make check/audit`, which `make ci` runs
+- [`cargo-hack`](https://crates.io/crates/cargo-hack) (`cargo install
+  cargo-hack`), for `make check/features`, which `make ci` runs
 - [GNU Make](https://www.gnu.org/software/make/)
 - [Docker](https://www.docker.com/) or another Docker-compatible container
   engine

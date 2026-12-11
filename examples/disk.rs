@@ -25,8 +25,9 @@ impl From<DiskCacheError> for ExampleError {
     }
 }
 
-// When the macro constructs your DiskCache instance, the default
-// cache files will be stored under $system_cache_dir/kash_disk_cache/
+// When the macro constructs your DiskCache instance, the cache is the file
+// `$system_cache_dir/disk_kash_disk_cache/disk.KASH_SLEEP_SECS_v2`: the directory is named
+// after this executable, `disk`, and the file after the module path and function name
 #[allow(clippy::unnecessary_wraps)]
 #[kash(disk, ttl = "30")]
 fn kash_sleep_secs(secs: u64) -> Result<i32, ExampleError> {

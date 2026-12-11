@@ -124,7 +124,7 @@ fmt:
 
 ################################################################################
 # Runs all checks
-check_ci: check/fmt check/readme check/clippy check/audit
+check_ci: check/fmt check/readme check/clippy check/audit check/features
 check: check_ci check/deps
 
 # Checks if `kash` crate is well formatted
@@ -142,6 +142,14 @@ check/readme:
 check/clippy:
 	@echo [$@]: Running clippy...
 	$(CARGO_COMMAND) clippy --all-features --all-targets --examples --tests
+
+# Checks that the features build in pairs, with `default`, and `async` without it, as the other
+# checks only build them all together; and the doc tests with just the default features
+check/features:
+	@echo [$@]: Checking feature combinations...
+	$(CARGO_COMMAND) hack check --feature-powerset --depth 2 --features default --all-targets
+	$(CARGO_COMMAND) check --no-default-features --features async
+	$(CARGO_COMMAND) test --doc
 
 # Checks the dependencies against the RustSec advisory database. Fails on
 # vulnerable, unmaintained, unsound and yanked crates

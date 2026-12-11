@@ -45,7 +45,8 @@ redis_store = [
     "kash_macros/redis_store",
     "dep:thiserror",
 ]
-redis_connection_manager = ["redis_store", "redis/connection-manager"]
+# kept for compatibility: `redis_tokio` always uses the connection manager now
+redis_connection_manager = ["redis_tokio"]
 redis_tokio = [
     "redis_store",
     "async",
@@ -98,7 +99,7 @@ required-features = ["redis_store"]
 
 [[example]]
 name = "redis-async"
-required-features = ["async"]
+required-features = ["redis_tokio"]
 
 [[example]]
 name = "tokio"

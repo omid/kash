@@ -1,5 +1,5 @@
 use crate::common::macro_args::MacroArgs;
-use crate::common::{gen_cache_ident, get_input_names, get_input_types, make_cache_key_type};
+use crate::common::{gen_cache_ident, get_input_names, get_input_types, make_io_cache_key_type};
 use crate::io::common::{
     gen_function_call, gen_init_and_get, gen_return_cache_block, gen_set_return_block,
 };
@@ -54,7 +54,7 @@ impl ToTokens for CacheFn<'_> {
         };
 
         let (_, key_expr) =
-            make_cache_key_type(&self.args.key, without_self_types, &without_self_names);
+            make_io_cache_key_type(&self.args.key, without_self_types, &without_self_names);
         let cache_name = cache_ident.to_string();
 
         let set_cache_block = gen_set_cache_block(self.args.result, self.args.option);

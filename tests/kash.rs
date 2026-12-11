@@ -566,6 +566,74 @@ mod counted {
         assert_eq!(METHOD_CALLS.load(SeqCst), 3);
     }
 
+    static STR_CALLS: AtomicU32 = AtomicU32::new(0);
+    #[kash]
+    fn str_len(s: &str) -> usize {
+        STR_CALLS.fetch_add(1, SeqCst);
+        s.len()
+    }
+
+    #[test]
+    fn str_arguments_are_keyed_as_strings() {
+        assert_eq!(str_len("abc"), 3);
+        assert_eq!(str_len(&String::from("abc")), 3);
+        assert_eq!(str_len("de"), 2);
+        assert_eq!(STR_CALLS.load(SeqCst), 2);
+        assert!(STR_LEN.contains_key(&"abc".to_string()));
+    }
+
+    static SLICE_CALLS: AtomicU32 = AtomicU32::new(0);
+    #[kash]
+    fn slice_sum(xs: &[u32], factor: u32) -> u32 {
+        SLICE_CALLS.fetch_add(1, SeqCst);
+        xs.iter().sum::<u32>() * factor
+    }
+
+    #[test]
+    #[allow(clippy::useless_vec)]
+    fn slice_arguments_are_keyed_as_vecs() {
+        assert_eq!(slice_sum(&[1, 2], 10), 30);
+        assert_eq!(slice_sum(&vec![1, 2], 10), 30);
+        assert_eq!(slice_sum(&[1, 2], 1), 3);
+        assert_eq!(slice_sum(&[2, 1], 10), 30);
+        assert_eq!(SLICE_CALLS.load(SeqCst), 3);
+        assert!(SLICE_SUM.contains_key(&(vec![1, 2], 10)));
+    }
+
+    static OWNED_CALLS: AtomicU32 = AtomicU32::new(0);
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    #[kash]
+    fn owned_and_borrowed(a: String, b: &String, c: &u32) -> String {
+        OWNED_CALLS.fetch_add(1, SeqCst);
+        format!("{a}{b}{c}")
+    }
+
+    #[test]
+    fn sized_arguments_keep_their_key_type() {
+        let b = String::from("b");
+        assert_eq!(owned_and_borrowed("a".into(), &b, &1), "ab1");
+        assert_eq!(owned_and_borrowed("a".into(), &b, &1), "ab1");
+        assert_eq!(OWNED_CALLS.load(SeqCst), 1);
+        let _: &kash::moka::sync::Cache<(String, String, u32), String> = &OWNED_AND_BORROWED;
+    }
+
+    static PATH_CALLS: AtomicU32 = AtomicU32::new(0);
+    #[kash]
+    fn file_name_len(path: &std::path::Path) -> usize {
+        PATH_CALLS.fetch_add(1, SeqCst);
+        path.file_name().map_or(0, std::ffi::OsStr::len)
+    }
+
+    #[test]
+    fn path_arguments_are_keyed_as_path_bufs() {
+        let path = std::path::Path::new("/tmp/abc.txt");
+        assert_eq!(file_name_len(path), 7);
+        assert_eq!(file_name_len(&std::path::PathBuf::from("/tmp/abc.txt")), 7);
+        assert_eq!(file_name_len(std::path::Path::new("x")), 1);
+        assert_eq!(PATH_CALLS.load(SeqCst), 2);
+        assert!(FILE_NAME_LEN.contains_key(&path.to_path_buf()));
+    }
+
     #[cfg(feature = "async")]
     mod async_fns {
         use super::*;

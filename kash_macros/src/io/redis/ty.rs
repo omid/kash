@@ -1,5 +1,5 @@
 use crate::common::macro_args::MacroArgs;
-use crate::common::{gen_cache_ident, get_input_names, get_input_types, make_cache_key_type};
+use crate::common::{gen_cache_ident, get_input_names, get_input_types, make_io_cache_key_type};
 use crate::io::common::gen_cache_value_type;
 use crate::io::redis::{gen_cache_create, gen_cache_ty};
 use proc_macro2::TokenStream;
@@ -36,7 +36,7 @@ impl ToTokens for CacheType<'_> {
         let cache_value_ty = gen_cache_value_type(self.args.result, self.args.option, output);
 
         let (cache_key_ty, _) =
-            make_cache_key_type(&self.args.key, without_self_types, &without_self_names);
+            make_io_cache_key_type(&self.args.key, without_self_types, &without_self_names);
 
         let cache_ty = gen_cache_ty(self.args, asyncness, cache_value_ty, cache_key_ty);
         let cache_create = gen_cache_create(self.args, asyncness, &cache_ident);

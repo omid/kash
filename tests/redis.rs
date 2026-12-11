@@ -210,6 +210,39 @@ mod counted {
         assert_eq!(METHOD_CALLS.load(SeqCst), 3);
     }
 
+    static NO_ARGS_CALLS: AtomicU32 = AtomicU32::new(0);
+    #[kash(redis)]
+    fn redis_no_args() -> Result<u32, TestError> {
+        Ok(NO_ARGS_CALLS.fetch_add(1, SeqCst))
+    }
+
+    #[test]
+    fn function_without_arguments() {
+        REDIS_NO_ARGS.clear().unwrap();
+        assert_eq!(redis_no_args(), Ok(0));
+        assert_eq!(redis_no_args(), Ok(0));
+        assert_eq!(redis_no_args_prime_cache(), Ok(1));
+        assert_eq!(redis_no_args(), Ok(1));
+        assert_eq!(NO_ARGS_CALLS.load(SeqCst), 2);
+    }
+
+    static STR_CALLS: AtomicU32 = AtomicU32::new(0);
+    #[kash(redis)]
+    fn redis_str_len(s: &str) -> Result<usize, TestError> {
+        STR_CALLS.fetch_add(1, SeqCst);
+        Ok(s.len())
+    }
+
+    #[test]
+    fn str_arguments() {
+        REDIS_STR_LEN.clear().unwrap();
+        assert_eq!(redis_str_len("abc"), Ok(3));
+        assert_eq!(redis_str_len(&String::from("abc")), Ok(3));
+        assert_eq!(redis_str_len("de"), Ok(2));
+        assert_eq!(STR_CALLS.load(SeqCst), 2);
+        assert_eq!(REDIS_STR_LEN.get(&"abc".to_string()).unwrap(), Some(3));
+    }
+
     #[cfg(feature = "redis_tokio")]
     mod async_fns {
         use super::*;
@@ -231,6 +264,27 @@ mod counted {
                     Err(TestError::Count(n))
                 }
             }
+        }
+
+        static NO_ARGS_CALLS: AtomicU32 = AtomicU32::new(0);
+        #[kash(redis)]
+        async fn async_redis_no_args() -> Result<u32, TestError> {
+            Ok(NO_ARGS_CALLS.fetch_add(1, SeqCst))
+        }
+
+        #[tokio::test]
+        async fn function_without_arguments() {
+            // the first call creates the cache; start from an empty one
+            async_redis_no_args().await.unwrap();
+            let cache = ASYNC_REDIS_NO_ARGS.get().unwrap();
+            cache.clear().await.unwrap();
+            NO_ARGS_CALLS.store(10, SeqCst);
+
+            assert_eq!(async_redis_no_args().await, Ok(10));
+            assert_eq!(async_redis_no_args().await, Ok(10));
+            assert_eq!(async_redis_no_args_prime_cache().await, Ok(11));
+            assert_eq!(async_redis_no_args().await, Ok(11));
+            assert_eq!(NO_ARGS_CALLS.load(SeqCst), 12);
         }
 
         #[tokio::test]

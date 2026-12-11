@@ -91,6 +91,7 @@ copy_dir = "0.1"
 googletest = "0.14"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+trybuild = "1"
 
 [[example]]
 name = "redis"

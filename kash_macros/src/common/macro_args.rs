@@ -2,7 +2,7 @@ use darling::{FromMeta, ast::NestedMeta};
 use proc_macro::TokenStream;
 use quote::quote;
 use std::ops::Deref;
-use syn::{Error, ItemFn, PathArguments, ReturnType, Type};
+use syn::{Error, FnArg, ItemFn, PathArguments, ReturnType, Type};
 
 #[derive(FromMeta, Clone, Debug)]
 #[darling(and_then = "Self::init_validate")]
@@ -188,6 +188,20 @@ impl MacroArgs {
             if self.size.is_some() || self.eviction_policy.is_some() {
                 acc.push(darling::Error::custom(
                     "`size` and `eviction_policy` are not supported for `disk` and `redis` caches",
+                ));
+            }
+
+            let arg_count = input
+                .sig
+                .inputs
+                .iter()
+                .filter(|arg| matches!(arg, FnArg::Typed(_)))
+                .count();
+            if self.key.is_none() && arg_count > 1 {
+                acc.push(darling::Error::custom(
+                    "`disk` and `redis` caches need a `key` when the function has more than one argument, \
+                     e.g. `key(ty = \"String\", expr = r#\"format!(\"{a}/{b}\")\"#)`; \
+                     make sure two different argument lists can't build the same key",
                 ));
             }
 

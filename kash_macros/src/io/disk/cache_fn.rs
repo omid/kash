@@ -30,7 +30,7 @@ impl ToTokens for CacheFn<'_> {
         let vis = &self.input.vis;
         let inputs = &sig.inputs;
 
-        let (_, without_self_types) = get_input_types(inputs);
+        let without_self_types = get_input_types(inputs);
         let (_, without_self_names) = get_input_names(inputs);
 
         let fn_cache_ident = Ident::new(&format!("{}_get_cache_ident", fn_ident), fn_ident.span());

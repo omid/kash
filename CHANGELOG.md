@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Set MSRV to 1.100
+- Upgrade `redis` to 1.8, `darling` to 0.24 and `syn` to 3. The `redis_tokio` feature no longer enables `redis/tls`; it still enables `redis/tokio-native-tls-comp`
+
 ### Removed
 
 ## [0.7.1] - 2025-09-09

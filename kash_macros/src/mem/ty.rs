@@ -33,7 +33,7 @@ impl ToTokens for CacheType<'_> {
         } else {
             quote! {::kash::moka::sync::Cache}
         };
-        let (_, without_self_types) = get_input_types(inputs);
+        let without_self_types = get_input_types(inputs);
         let (_, without_self_names) = get_input_names(inputs);
 
         let (key, _) = make_cache_key_type(&self.args.key, without_self_types, &without_self_names);

@@ -27,7 +27,7 @@ impl ToTokens for CacheFn<'_> {
         let vis = &self.input.vis;
         let inputs = &sig.inputs;
 
-        let (_, without_self_types) = get_input_types(inputs);
+        let without_self_types = get_input_types(inputs);
         let (maybe_with_self_names, without_self_names) = get_input_names(inputs);
 
         let (_, key_expr) =

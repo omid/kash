@@ -125,7 +125,7 @@ where
     /// Will return `RedisCacheBuildError::MissingConnectionString` if connection string is not set
     pub fn connection_string(&self) -> Result<String, RedisCacheBuildError> {
         match self.connection_string {
-            Some(ref s) => Ok(s.to_string()),
+            Some(ref s) => Ok(s.clone()),
             None => {
                 std::env::var(ENV_KEY).map_err(|e| RedisCacheBuildError::MissingConnectionString {
                     env_key: ENV_KEY.to_string(),
@@ -283,7 +283,7 @@ where
 
         let keys = conn
             .scan_match::<_, String>(self.generate_key("*"))?
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         conn.del::<_, usize>(keys)?;
         Ok(())
     }
@@ -373,7 +373,7 @@ mod async_redis {
         /// Will return `RedisCacheBuildError::MissingConnectionString` if connection string is not set
         pub fn connection_string(&self) -> Result<String, RedisCacheBuildError> {
             match self.connection_string {
-                Some(ref s) => Ok(s.to_string()),
+                Some(ref s) => Ok(s.clone()),
                 None => std::env::var(ENV_KEY).map_err(|e| {
                     RedisCacheBuildError::MissingConnectionString {
                         env_key: ENV_KEY.to_string(),
@@ -518,7 +518,7 @@ mod async_redis {
         }
 
         async fn clear(&self) -> Result<(), RedisCacheError> {
-            use futures_util::StreamExt;
+            use futures_util::TryStreamExt;
             use redis::AsyncCommands;
 
             let mut conn = self.connection.clone();
@@ -526,8 +526,8 @@ mod async_redis {
             let keys = conn
                 .scan_match::<_, String>(self.generate_key("*"))
                 .await?
-                .collect::<Vec<_>>()
-                .await;
+                .try_collect::<Vec<_>>()
+                .await?;
             conn.del::<_, usize>(keys).await?;
 
             Ok(())

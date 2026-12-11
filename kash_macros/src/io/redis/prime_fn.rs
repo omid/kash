@@ -24,7 +24,7 @@ impl ToTokens for PrimeFn<'_> {
         let sig = &self.input.sig;
         let fn_ident = &sig.ident;
         let asyncness = &sig.asyncness;
-        let prime_fn_ident = Ident::new(&format!("{}_prime_cache", &fn_ident), fn_ident.span());
+        let prime_fn_ident = Ident::new(&format!("{fn_ident}_prime_cache"), fn_ident.span());
         let mut prime_sig = sig.clone();
         prime_sig.ident = prime_fn_ident;
 
@@ -33,7 +33,7 @@ impl ToTokens for PrimeFn<'_> {
         let vis = &self.input.vis;
         let inputs = &sig.inputs;
 
-        let (_, without_self_types) = get_input_types(inputs);
+        let without_self_types = get_input_types(inputs);
         let (maybe_with_self_names, without_self_names) = get_input_names(inputs);
 
         let fn_cache_ident = Ident::new(&format!("{}_get_cache_ident", fn_ident), fn_ident.span());

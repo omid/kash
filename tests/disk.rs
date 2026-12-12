@@ -573,3 +573,42 @@ mod uncreatable_cache {
         }
     }
 }
+
+/// How disk caches fail today. These tests pass while the failures last: fixing one means
+/// changing its test too.
+mod expected_failures {
+    use super::TestError;
+    use kash::{IOKash, kash};
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+    const DIR: &str = "target/kash-tests/expected-failures";
+
+    static MULTI_WRITER_CALLS: AtomicU32 = AtomicU32::new(0);
+
+    #[kash(
+        disk(
+            dir = "target/kash-tests/expected-failures",
+            connection_config = r#"{
+                let mut config = redb::Builder::new();
+                config.set_concurrency_mode(redb::ConcurrencyMode::MultiWriter);
+                config
+            }"#
+        ),
+        name = "multi_writer"
+    )]
+    fn multi_writer(n: u32) -> Result<u32, TestError> {
+        MULTI_WRITER_CALLS.fetch_add(1, SeqCst);
+        Ok(n)
+    }
+
+    /// In its multi-process modes redb refuses the non-durable commits kash makes, so every write
+    /// fails, and the function is never cached
+    #[test]
+    fn a_multi_writer_cache_never_caches() {
+        let _ = std::fs::remove_file(format!("{DIR}/MULTI_WRITER_v2"));
+        assert_eq!(multi_writer(1), Ok(1));
+        assert_eq!(multi_writer(1), Ok(1));
+        assert_eq!(MULTI_WRITER_CALLS.load(SeqCst), 2);
+        assert!(MULTI_WRITER.get().unwrap().set(1, 1).is_err());
+    }
+}

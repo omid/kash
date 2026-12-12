@@ -518,3 +518,72 @@ mod uncreatable_cache {
         }
     }
 }
+
+/// redis' async connection spawns tokio tasks, which panics outside a tokio runtime: an async redis
+/// cache used outside one doesn't fail the function, it runs uncached
+#[cfg(feature = "redis_tokio")]
+mod outside_tokio {
+    use super::TestError;
+    use kash::kash;
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct Unpark(std::thread::Thread);
+
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    /// Runs `future` on this thread, outside any tokio runtime
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut context = Context::from_waker(&waker);
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+                return output;
+            }
+            std::thread::park();
+        }
+    }
+
+    static NEVER_IN_TOKIO_CALLS: AtomicU32 = AtomicU32::new(0);
+
+    #[kash(redis)]
+    async fn never_in_tokio(n: u32) -> Result<u32, TestError> {
+        NEVER_IN_TOKIO_CALLS.fetch_add(1, SeqCst);
+        Ok(n)
+    }
+
+    #[test]
+    fn a_cache_created_outside_tokio_runs_the_function_uncached() {
+        assert_eq!(block_on(never_in_tokio(1)), Ok(1));
+        assert_eq!(block_on(never_in_tokio(1)), Ok(1));
+        assert_eq!(NEVER_IN_TOKIO_CALLS.load(SeqCst), 2);
+        assert!(NEVER_IN_TOKIO.get().is_none());
+    }
+
+    static ONCE_IN_TOKIO_CALLS: AtomicU32 = AtomicU32::new(0);
+
+    #[kash(redis)]
+    async fn once_in_tokio(n: u32) -> Result<u32, TestError> {
+        ONCE_IN_TOKIO_CALLS.fetch_add(1, SeqCst);
+        Ok(n)
+    }
+
+    #[test]
+    fn a_cache_used_outside_tokio_runs_the_function_uncached() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        assert_eq!(runtime.block_on(once_in_tokio(1)), Ok(1));
+        drop(runtime);
+
+        let calls = ONCE_IN_TOKIO_CALLS.load(SeqCst);
+        assert_eq!(block_on(once_in_tokio(2)), Ok(2));
+        assert_eq!(block_on(once_in_tokio(2)), Ok(2));
+        assert_eq!(ONCE_IN_TOKIO_CALLS.load(SeqCst) - calls, 2);
+    }
+}

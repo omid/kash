@@ -365,6 +365,7 @@ mod async_redis {
         ///
         /// Will return a `RedisCacheBuildError`, depending on the error
         pub async fn build(self) -> Result<AsyncRedisCache<K, V>, RedisCacheBuildError> {
+            in_tokio_runtime()?;
             let connection_string = self.connection_string()?;
             let client = redis::Client::open(connection_string.as_str())?;
             // shared by all futures, and unlike a plain multiplexed connection, reconnects when the
@@ -381,10 +382,23 @@ mod async_redis {
         }
     }
 
+    /// redis' async connection spawns tokio tasks, which panics outside a tokio runtime
+    fn in_tokio_runtime() -> Result<(), redis::RedisError> {
+        tokio::runtime::Handle::try_current()
+            .map(drop)
+            .map_err(|_| {
+                redis::RedisError::from((
+                    redis::ErrorKind::Client,
+                    "an async redis cache needs a tokio runtime",
+                ))
+            })
+    }
+
     /// Cache store backed by redis
     ///
     /// Values have a ttl applied and enforced by redis.
     /// Uses a `redis::aio::ConnectionManager` under the hood, which reconnects when the connection drops.
+    /// It needs a tokio runtime: outside one, building it and its calls fail.
     pub struct AsyncRedisCache<K, V> {
         pub(super) seconds: Option<u64>,
         combined_prefix: String,
@@ -398,6 +412,12 @@ mod async_redis {
         K: Display + Send + Sync,
         V: Serialize + DeserializeOwned + Send + Sync,
     {
+        /// The connection, in a tokio runtime only: outside one, redis' would panic
+        fn connection(&self) -> Result<redis::aio::ConnectionManager, redis::RedisError> {
+            in_tokio_runtime()?;
+            Ok(self.connection.clone())
+        }
+
         #[allow(clippy::new_ret_no_self)]
         /// Initialize an `AsyncRedisCacheBuilder`
         #[must_use]
@@ -426,7 +446,7 @@ mod async_redis {
 
         /// Get a cached value
         async fn get(&self, k: &K) -> Result<Option<V>, Self::Error> {
-            let mut conn = self.connection.clone();
+            let mut conn = self.connection()?;
             let mut pipe = redis::pipe();
             let key = self.generate_key(k);
 
@@ -437,7 +457,7 @@ mod async_redis {
 
         /// Set a cached value
         async fn set(&self, k: K, v: V) -> Result<Option<V>, Self::Error> {
-            let mut conn = self.connection.clone();
+            let mut conn = self.connection()?;
             let mut pipe = redis::pipe();
             let key = self.generate_key(&k);
 
@@ -451,7 +471,7 @@ mod async_redis {
 
         /// Remove a cached value
         async fn remove(&self, k: &K) -> Result<Option<V>, Self::Error> {
-            let mut conn = self.connection.clone();
+            let mut conn = self.connection()?;
             let mut pipe = redis::pipe();
             let key = self.generate_key(k);
 
@@ -464,7 +484,7 @@ mod async_redis {
         async fn clear(&self) -> Result<(), RedisCacheError> {
             use redis::AsyncCommands;
             refuse_to_clear_everything(&self.combined_prefix)?;
-            let mut conn = self.connection.clone();
+            let mut conn = self.connection()?;
 
             // delete each batch as it's found, so the keys never sit in memory, or in one DEL, at once
             let mut cursor = 0;

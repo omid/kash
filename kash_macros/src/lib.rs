@@ -55,7 +55,8 @@ use syn::{ItemFn, parse_macro_input};
 /// - `disk` and `redis` caches don't fail the function when their store does: a failed read is a cache miss, and
 ///   a failed write still returns the computed value. Nor does a cache that can't be created, e.g. as redis is
 ///   down or another process has the disk cache open: the function runs uncached, and the next call tries to
-///   create the cache again. The `get()` of a sync cache's static returns the cache, or the error creating it
+///   create the cache again. An async `redis` cache needs a tokio runtime: outside one, the function runs
+///   uncached too. The `get()` of a sync cache's static returns the cache, or the error creating it
 ///   failed with.
 ///
 #[proc_macro_attribute]

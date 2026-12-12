@@ -116,7 +116,8 @@ where
 
     fn default_disk_dir() -> PathBuf {
         BaseDirs::new().map_or_else(
-            || std::env::current_dir().expect("disk cache unable to determine current directory"),
+            // a relative path, if even the current directory is gone: opening the cache fails then
+            || std::env::current_dir().unwrap_or_default(),
             |base_dirs| {
                 let exe_name = std::env::current_exe()
                     .ok()

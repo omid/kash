@@ -588,3 +588,27 @@ fn a_custom_key_type_is_used_as_written() {
     assert_eq!(BY_STATIC_NAME.entry_count(), 1);
     assert!(BY_STATIC_NAME.contains_key("abc"));
 }
+
+static TTL_OVER_1000_YEARS_CALLS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+#[kash(ttl = "u64::MAX")]
+fn ttl_over_1000_years(n: u32) -> u32 {
+    TTL_OVER_1000_YEARS_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    n
+}
+
+/// moka refuses a ttl over 1000 years, so it's capped at that, which is as good as forever
+#[test]
+fn a_ttl_over_1000_years_is_capped_at_1000_years() {
+    assert_eq!(ttl_over_1000_years(1), 1);
+    assert_eq!(ttl_over_1000_years(1), 1);
+    assert_eq!(
+        TTL_OVER_1000_YEARS_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        TTL_OVER_1000_YEARS.policy().time_to_live(),
+        Some(Duration::from_hours(1_000 * 365 * 24))
+    );
+}

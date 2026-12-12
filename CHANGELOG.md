@@ -51,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DiskCache::remove_expired_entries` could delete a value that a concurrent `set` had just refreshed, and skipped entries it failed to read.
 - `#[kash(disk)]` on an `async fn` did not compile without the `tokio` feature, which only `redis_tokio` enabled.
 - A `disk` or `redis` cache that couldn't be created, e.g. because redis was down on the first call or another process had the disk cache open, made the cached function panic, and on every later call until the process restarted. The function now runs uncached, and the next call tries to create the cache again.
+- A memory cache with a `ttl` over 1000 years panicked on every call, as moka refuses it; such a ttl is capped at 1000 years, as good as forever.
+- `DiskCacheBuilder::build` without a directory panicked when there was neither a home nor a current directory; it returns an error then.
+- An async `redis` cache panicked when used outside a tokio runtime, e.g. on another executor, as redis' connection spawns tokio tasks. Building it and its calls now fail there instead, so the function runs uncached.
 - Two `#[kash(disk)]` functions of the same name in different modules opened the same disk cache, so the second one panicked; two `#[kash(redis)]` ones shared their keys, so one could return the other's values.
 - The code generated for `disk` and `redis` caches used relative `kash::` paths, so a local item named `kash` broke it.
 - Function arguments bound by `_`, `ref x` or `x @ pattern` did not compile.

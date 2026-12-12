@@ -6,7 +6,7 @@
 ![MIT licensed](https://img.shields.io/crates/l/kash.svg?style=flat-square)
 [![dependency status](https://deps.rs/crate/kash/latest/status.svg?style=flat-square)](https://deps.rs/crate/kash)
 
-Function and method cache and memoization library for Rust, using [`#[kash]`](kash) macro.
+Function and method cache and memoization library for Rust, using [`#[kash]`](https://docs.rs/kash/latest/kash/attr.kash.html) macro.
 
 ```rust
 use kash::kash;

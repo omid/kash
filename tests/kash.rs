@@ -612,3 +612,167 @@ fn a_ttl_over_1000_years_is_capped_at_1000_years() {
         Some(Duration::from_hours(1_000 * 365 * 24))
     );
 }
+
+/// Calls at once on a key that isn't cached yet run the function once, and all get its value
+mod concurrent_misses {
+    use kash::kash;
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    const CALLERS: usize = 16;
+    /// How long the functions take, long enough for all callers to miss
+    const SLOW: Duration = Duration::from_millis(100);
+
+    /// Calls `f` from `CALLERS` threads at once
+    fn at_once(f: fn()) {
+        let barrier = Arc::new(Barrier::new(CALLERS));
+        let threads: Vec<_> = (0..CALLERS)
+            .map(|_| {
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    f();
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    }
+
+    static PLAIN_CALLS: AtomicU32 = AtomicU32::new(0);
+
+    #[kash]
+    fn plain(n: u32) -> u32 {
+        PLAIN_CALLS.fetch_add(1, SeqCst);
+        std::thread::sleep(SLOW);
+        n
+    }
+
+    #[test]
+    fn plain_runs_once() {
+        at_once(|| assert_eq!(plain(1), 1));
+        assert_eq!(PLAIN_CALLS.load(SeqCst), 1);
+    }
+
+    static RESULT_CALLS: AtomicU32 = AtomicU32::new(0);
+
+    #[kash(result)]
+    fn result(n: u32) -> Result<u32, String> {
+        RESULT_CALLS.fetch_add(1, SeqCst);
+        std::thread::sleep(SLOW);
+        Ok(n)
+    }
+
+    #[test]
+    fn result_runs_once() {
+        at_once(|| assert_eq!(result(1), Ok(1)));
+        assert_eq!(RESULT_CALLS.load(SeqCst), 1);
+    }
+
+    #[kash(result)]
+    fn failing(n: u32) -> Result<u32, String> {
+        std::thread::sleep(SLOW);
+        Err(format!("{n} is down"))
+    }
+
+    /// An error isn't cached, nor shared: every caller gets one of its own
+    #[test]
+    fn a_failing_result_fails_every_caller() {
+        at_once(|| assert_eq!(failing(1), Err("1 is down".to_string())));
+        assert_eq!(FAILING.entry_count(), 0);
+    }
+
+    static OPTION_CALLS: AtomicU32 = AtomicU32::new(0);
+
+    #[kash(option)]
+    fn option(n: u32) -> Option<u32> {
+        OPTION_CALLS.fetch_add(1, SeqCst);
+        std::thread::sleep(SLOW);
+        Some(n)
+    }
+
+    #[test]
+    fn option_runs_once() {
+        at_once(|| assert_eq!(option(1), Some(1)));
+        assert_eq!(OPTION_CALLS.load(SeqCst), 1);
+    }
+
+    #[cfg(feature = "async")]
+    mod async_fns {
+        use super::{CALLERS, SLOW};
+        use kash::kash;
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+        /// Runs `CALLERS` tasks of `f` at once, and returns their outputs
+        async fn at_once<F: Future<Output: Send + 'static> + Send + 'static>(
+            f: fn() -> F,
+        ) -> Vec<F::Output> {
+            let tasks: Vec<_> = (0..CALLERS).map(|_| tokio::spawn(f())).collect();
+            let mut outputs = Vec::new();
+            for task in tasks {
+                outputs.push(task.await.unwrap());
+            }
+            outputs
+        }
+
+        static PLAIN_CALLS: AtomicU32 = AtomicU32::new(0);
+
+        #[kash]
+        async fn plain(n: u32) -> u32 {
+            PLAIN_CALLS.fetch_add(1, SeqCst);
+            tokio::time::sleep(SLOW).await;
+            n
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn plain_runs_once() {
+            assert!(at_once(|| plain(1)).await.iter().all(|n| *n == 1));
+            assert_eq!(PLAIN_CALLS.load(SeqCst), 1);
+        }
+
+        static RESULT_CALLS: AtomicU32 = AtomicU32::new(0);
+
+        #[kash(result)]
+        async fn result(n: u32) -> Result<u32, String> {
+            RESULT_CALLS.fetch_add(1, SeqCst);
+            tokio::time::sleep(SLOW).await;
+            Ok(n)
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn result_runs_once() {
+            assert!(at_once(|| result(1)).await.iter().all(|n| *n == Ok(1)));
+            assert_eq!(RESULT_CALLS.load(SeqCst), 1);
+        }
+
+        #[kash(result)]
+        async fn failing(n: u32) -> Result<u32, String> {
+            tokio::time::sleep(SLOW).await;
+            Err(format!("{n} is down"))
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_failing_result_fails_every_caller() {
+            let outputs = at_once(|| failing(1)).await;
+            assert!(outputs.iter().all(|n| *n == Err("1 is down".to_string())));
+            assert_eq!(FAILING.entry_count(), 0);
+        }
+
+        static OPTION_CALLS: AtomicU32 = AtomicU32::new(0);
+
+        #[kash(option)]
+        async fn option(n: u32) -> Option<u32> {
+            OPTION_CALLS.fetch_add(1, SeqCst);
+            tokio::time::sleep(SLOW).await;
+            Some(n)
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn option_runs_once() {
+            assert!(at_once(|| option(1)).await.iter().all(|n| *n == Some(1)));
+            assert_eq!(OPTION_CALLS.load(SeqCst), 1);
+        }
+    }
+}

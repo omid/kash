@@ -58,6 +58,9 @@ use syn::{ItemFn, parse_macro_input};
 ///   create the cache again. An async `redis` cache needs a tokio runtime: outside one, the function runs
 ///   uncached too. The `get()` of a sync cache's static returns the cache, or the error creating it
 ///   failed with.
+/// - Calls at once on a key a memory cache doesn't have yet run the function once: the others wait for its
+///   value. With `result`, a call's error is its own, so the calls that waited for one run the function
+///   themselves. `disk` and `redis` caches don't make calls wait: each call that misses runs the function.
 ///
 #[proc_macro_attribute]
 pub fn kash(args: TokenStream, input: TokenStream) -> TokenStream {

@@ -539,3 +539,76 @@ mod counted {
         }
     }
 }
+
+static WILD_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[kash]
+fn ignores_first(_: &str, n: u32) -> u32 {
+    WILD_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    n
+}
+
+#[kash]
+#[allow(clippy::toplevel_ref_arg)]
+fn by_ref(ref s: String) -> usize {
+    s.len()
+}
+
+#[kash]
+fn bound_whole(pair @ (a, _): (u32, u32)) -> u32 {
+    a + pair.1
+}
+
+#[test]
+fn arguments_bound_by_patterns_are_passed_on_and_keyed() {
+    let calls = || WILD_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(ignores_first("a", 1), 1);
+    assert_eq!(ignores_first("a", 1), 1);
+    assert_eq!(calls(), 1);
+    // the ignored argument is still part of the key
+    assert_eq!(ignores_first("b", 1), 1);
+    assert_eq!(calls(), 2);
+
+    assert_eq!(by_ref("abc".to_string()), 3);
+    assert_eq!(by_ref("abc".to_string()), 3);
+    assert_eq!(bound_whole((1, 2)), 3);
+    assert_eq!(bound_whole((1, 2)), 3);
+}
+
+#[kash(key(ty = "&'static str", expr = "name"))]
+fn by_static_name(name: &'static str) -> usize {
+    name.len()
+}
+
+#[test]
+fn a_custom_key_type_is_used_as_written() {
+    assert_eq!(by_static_name("abc"), 3);
+    assert_eq!(by_static_name("abc"), 3);
+    BY_STATIC_NAME.run_pending_tasks();
+    assert_eq!(BY_STATIC_NAME.entry_count(), 1);
+    assert!(BY_STATIC_NAME.contains_key("abc"));
+}
+
+static TTL_OVER_1000_YEARS_CALLS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+#[kash(ttl = "u64::MAX")]
+fn ttl_over_1000_years(n: u32) -> u32 {
+    TTL_OVER_1000_YEARS_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    n
+}
+
+/// moka refuses a ttl over 1000 years, so it's capped at that, which is as good as forever
+#[test]
+fn a_ttl_over_1000_years_is_capped_at_1000_years() {
+    assert_eq!(ttl_over_1000_years(1), 1);
+    assert_eq!(ttl_over_1000_years(1), 1);
+    assert_eq!(
+        TTL_OVER_1000_YEARS_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(
+        TTL_OVER_1000_YEARS.policy().time_to_live(),
+        Some(Duration::from_hours(1_000 * 365 * 24))
+    );
+}

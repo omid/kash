@@ -5,26 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - xxxx-yy-zz
+## [0.8.0] - 2026-12-11
 
 ### Added
 
 - `unset_ttl` for `RedisCache` and `AsyncRedisCache`; it was a no-op before.
 - `make coverage` target. `make ci`, and so CI, fails when line coverage is below 90%.
 - `disk` and `redis` caches for functions without arguments.
+- `make check/audit` checks the dependencies against the RustSec advisory database. `make ci`, and so CI, fails on vulnerable, unmaintained, unsound and yanked crates.
+- `make check/features` builds every pair of features, with `default`, and runs the doc tests with just the default features; `make ci`, and so CI, runs it.
 
 ### Changed
 
 - Set MSRV to 1.100
 - Upgrade `redis` to 1.8, `darling` to 0.24 and `syn` to 3. The `redis_tokio` feature no longer enables `redis/tls`; it still enables `redis/tokio-native-tls-comp`
-- The default redis key prefix is now `FN_NAME:` instead of `FN_NAME`, so `fn a` with key `15` no longer shares a key with `fn a1` with key `5`. Keys cached by older versions are not reused.
+- A `disk` or `redis` cache without a `name` is named by the module path of its function too, e.g. `my_crate.db.LOAD_v2` on disk and `kash:my_crate::db::LOAD:` in redis, so same-named functions of different modules no longer share a cache. The default redis key prefix also ends with a `:` now, so `fn a` with key `15` no longer shares a key with `fn a1` with key `5`. Methods of the same name in `impl` blocks of one module still share a cache, unless they get different `name`s. Keys cached by older versions are not reused.
 - A stored value that can't be decoded (e.g. after the value type changed) is now a cache miss in disk and redis caches, instead of an error on every call. `DiskCache::remove_expired_entries` removes such values too.
 - `disk` and `redis` caches of functions with more than one argument now ask for a `key` in a clear compile error, instead of failing on a missing `Display`/`ToString` for the argument tuple.
 - Document that the default key of `in_impl` methods leaves `self` out.
 - Faster disk cache hits: `get` decodes the value once and no longer writes it back.
 - Faster `#[kash]` functions: the generated code builds the key once, and returns disk and redis hits without a clone.
-- Redis `clear()` scans 1000 keys per round trip instead of redis' default of 10.
+- Redis `clear()` scans 1000 keys per round trip instead of redis' default of 10, and deletes them batch by batch as it scans, instead of collecting them all for one `DEL`, which blocked redis on big caches.
 - `make ci` runs the tests once, through `make coverage`.
+- The disk store uses `redb` instead of `sled` 0.34, which pulls in two unmaintained crates (`instant` and `fxhash`). A disk cache is now one file, `{NAME}_v2`, so caches written by older versions are not read; their `{NAME}_v1` directories can be deleted.
+  - `DiskCache::connection()` and `connection_mut()` return a `redb::Database`.
+  - `DiskCacheBuilder::set_connection_config` and `#[kash(disk(connection_config = ...))]` take a `redb::Builder` instead of a `sled::Config`.
+  - `DiskCacheBuildError::ConnectionError` and `DiskCacheError::StorageError` wrap a `redb::Error`.
+  - sled's `flush_every_ms` is now `DiskCacheBuilder::set_flush_every_ms` and `#[kash(disk(flush_every_ms = "Some(1000)"))]`, with the same default of 500ms: a background thread per cache writes the changes to disk that often.
+- Store errors no longer fail `disk` and `redis` cached functions: a failed read is a cache miss, and a failed write still returns the computed value. So their error types no longer need `From<DiskCacheError>` or `From<RedisCacheError>`.
+- The static of a sync `disk` or `redis` cache is a `kash::RetryLazy` instead of a `once_cell::sync::Lazy`, and no longer derefs to the cache: its `get()` returns the cache, or the error creating it failed with, e.g. `KASH_SLEEP_SECS.get()?.remove(&2)`.
+- The `async` feature enables `tokio`, for the cell that holds an async cache.
+- A custom `key` type of a memory cache is used as written, as `disk` and `redis` caches do. It used to drop a leading `&`, so `&'static str` became `str` and didn't compile; if you wrote `&T` to mean `T`, write `T`.
+- Async redis caches always use the `ConnectionManager` of `redis`, which reconnects when the connection drops: `redis_tokio` enables `redis/connection-manager`, and `redis_connection_manager` is only kept for compatibility.
+- `redis_connection_manager` enables `redis_tokio`; on its own it did not compile, as the connection manager of `redis` needs tokio.
 
 ### Fixed
 
@@ -35,12 +48,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A redis ttl of `0` failed every `set`; the value now expires at once, like in the other stores.
 - Functions taking `&str`, `&[T]` or other borrowed unsized types did not compile; they are now keyed by the owned type, e.g. `String` and `Vec<T>`.
 - The docs listed an `ahash` feature that does not exist.
+- `DiskCache::remove_expired_entries` could delete a value that a concurrent `set` had just refreshed, and skipped entries it failed to read.
+- `#[kash(disk)]` on an `async fn` did not compile without the `tokio` feature, which only `redis_tokio` enabled.
+- A `disk` or `redis` cache that couldn't be created, e.g. because redis was down on the first call or another process had the disk cache open, made the cached function panic, and on every later call until the process restarted. The function now runs uncached, and the next call tries to create the cache again.
+- A memory cache with a `ttl` over 1000 years panicked on every call, as moka refuses it; such a ttl is capped at 1000 years, as good as forever.
+- `DiskCacheBuilder::build` without a directory panicked when there was neither a home nor a current directory; it returns an error then.
+- An async `redis` cache panicked when used outside a tokio runtime, e.g. on another executor, as redis' connection spawns tokio tasks. Building it and its calls now fail there instead, so the function runs uncached.
+- Two `#[kash(disk)]` functions of the same name in different modules opened the same disk cache, so the second one panicked; two `#[kash(redis)]` ones shared their keys, so one could return the other's values.
+- The code generated for `disk` and `redis` caches used relative `kash::` paths, so a local item named `kash` broke it.
+- Function arguments bound by `_`, `ref x` or `x @ pattern` did not compile.
+- `disk` and `redis` caches of functions returning another wrapper than `Result`, like `Option<T>`, got type errors in the generated code instead of the clear "must return `Result`" error.
+- A method taking `self` without `in_impl` got errors about the generated code; it now gets "methods taking `self` need `in_impl`".
+- An async redis cache without `redis_connection_manager` never reconnected after its connection dropped, e.g. on a redis restart, so every later call failed until the process restarted.
+- Redis `clear()` with an empty namespace and prefix deleted every key of the database, kash's or not; it now returns an error.
+- The `redis-async` example could be built without `redis_tokio`, which it needs.
+- The crate docs' doc tests failed without `--all-features`, and their examples implemented `From<RedisCacheError>`/`From<DiskCacheError>`, which store errors no longer need.
+- Out-of-date docs: the redis key prefix, a `create` argument and a "custom creation block" that no longer exist, and the disk cache path of the `disk` example.
 
 ### Removed
 
 - `DiskCacheError::CacheDeserializationError` and `RedisCacheError::CacheDeserializationError`, as values that don't decode are now cache misses.
 - `DiskCacheBuildError::MissingPath`, which was never returned.
 - The `instant` dependency, and the hidden `kash::instant` and `kash::async_sync::{Mutex, RwLock}` re-exports, which the generated code doesn't use.
+- The `futures-util` dependency, which redis `clear()` no longer needs.
 
 ## [0.7.1] - 2025-09-09
 

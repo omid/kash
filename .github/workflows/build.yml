@@ -25,7 +25,7 @@ jobs:
     # prebuilt binaries; the toolchain action above already caches cargo
     - uses: taiki-e/install-action@v2
       with:
-        tool: cargo-llvm-cov,cargo-rdme
+        tool: cargo-llvm-cov,cargo-rdme,cargo-audit,cargo-hack
 
     - run: make ci
       name: 'Running `make ci`'

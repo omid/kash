@@ -1,0 +1,40 @@
+name: publish
+
+# Publishing a GitHub release whose tag is the version, like `v0.8.0`, publishes `kash_macros` and
+# `kash` to crates.io. It uses crates.io's trusted publishing, so there's no token to keep: each
+# crate's settings on crates.io trust this workflow of this repository
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # to get a short-lived crates.io token
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions-rust-lang/setup-rust-toolchain@v1
+      with:
+        toolchain: stable
+
+    - name: Check the tag is the version
+      run: |
+        version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "kash") | .version')
+        if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+          echo "::error::The tag $GITHUB_REF_NAME isn't the version $version of Cargo.toml"
+          exit 1
+        fi
+
+    - uses: rust-lang/crates-io-auth-action@v1
+      id: auth
+
+    # publishes `kash_macros` first, as `kash` depends on it
+    - run: cargo publish --workspace
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

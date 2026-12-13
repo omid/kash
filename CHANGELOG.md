@@ -16,6 +16,7 @@ See [`UPGRADING.md`](UPGRADING.md) for how to upgrade from 0.7.1.
 - `disk` and `redis` caches for functions without arguments.
 - `make check/audit` checks the dependencies against the RustSec advisory database. `make ci`, and so CI, fails on vulnerable, unmaintained, unsound and yanked crates.
 - `make check/features` builds every pair of features, with `default`, and runs the doc tests with just the default features; `make ci`, and so CI, runs it.
+- CI runs the tests on Windows and macOS, and with the MSRV and nightly Rust, too. Their runners have no redis, so they build the redis code without running its tests.
 
 ### Changed
 

@@ -638,7 +638,7 @@ mod test_DiskCache {
     // we should design the tests to run all the same tests but parameterized with different conditions.
     fn does_not_break_when_constructed_using_default_disk_directory() {
         let cache: DiskCache<u32, u32> =
-            DiskCache::new(&format!("{}:disk-cache-test-default-dir", now_millis()))
+            DiskCache::new(&format!("{}_disk-cache-test-default-dir", now_millis()))
                 // use the default disk directory
                 .build()
                 .unwrap();
@@ -922,6 +922,7 @@ mod test_DiskCache {
                 use super::*;
 
                 #[googletest::test]
+                #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
                 fn for_cache_set() {
                     check_on_recovered_cache(
                         false,
@@ -942,6 +943,7 @@ mod test_DiskCache {
                 }
 
                 #[googletest::test]
+                #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
                 fn for_cache_remove() {
                     check_on_recovered_cache(
                         false,
@@ -969,6 +971,7 @@ mod test_DiskCache {
                 }
 
                 #[googletest::test]
+                #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
                 fn for_cache_clear() {
                     check_on_recovered_cache(
                         false,
@@ -1001,6 +1004,7 @@ mod test_DiskCache {
                 use super::*;
 
                 #[googletest::test]
+                #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
                 fn for_cache_set() {
                     check_on_recovered_cache(
                         true,
@@ -1021,6 +1025,7 @@ mod test_DiskCache {
                 }
 
                 #[googletest::test]
+                #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
                 fn for_cache_remove() {
                     check_on_recovered_cache(
                         true,
@@ -1045,6 +1050,7 @@ mod test_DiskCache {
                 }
 
                 #[googletest::test]
+                #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
                 fn for_cache_clear() {
                     check_on_recovered_cache(
                         true,
@@ -1074,8 +1080,12 @@ mod test_DiskCache {
                 cache: &DiskCache<u32, u32>,
                 new_location: &Path,
             ) -> DiskCache<u32, u32> {
-                copy_dir::copy_dir(cache.path.parent().unwrap(), new_location)
-                    .expect("error copying cache files to new location");
+                std::fs::create_dir_all(new_location).unwrap();
+                std::fs::copy(
+                    &cache.path,
+                    new_location.join(cache.path.file_name().unwrap()),
+                )
+                .expect("error copying the cache file");
 
                 DiskCache::new(cache_name)
                     .set_disk_directory(new_location)
@@ -1128,6 +1138,7 @@ mod test_DiskCache {
             }
 
             #[googletest::test]
+            #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
             fn changes_wait_for_the_flusher() {
                 let tmp_dir = temp_dir!();
                 let cache = cache_flushing_every(&tmp_dir, Some(3_600_000));
@@ -1136,6 +1147,7 @@ mod test_DiskCache {
             }
 
             #[googletest::test]
+            #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
             fn the_flusher_writes_changes_without_another_change() {
                 let tmp_dir = temp_dir!();
                 let cache = cache_flushing_every(&tmp_dir, Some(20));
@@ -1150,6 +1162,7 @@ mod test_DiskCache {
             }
 
             #[googletest::test]
+            #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
             fn the_next_change_restarts_the_flusher_after_connection_mut() {
                 let tmp_dir = temp_dir!();
                 let mut cache = cache_flushing_every(&tmp_dir, Some(20));
@@ -1163,6 +1176,7 @@ mod test_DiskCache {
             }
 
             #[googletest::test]
+            #[cfg_attr(windows, ignore = "Windows locks the file of an open cache")]
             fn none_never_writes_changes() {
                 let tmp_dir = temp_dir!();
                 let cache = cache_flushing_every(&tmp_dir, None);

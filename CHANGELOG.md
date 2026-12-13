@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.8.0] - 2026-12-11
 
+See [`UPGRADING.md`](UPGRADING.md) for how to upgrade from 0.7.1.
+
 ### Added
 
 - `unset_ttl` for `RedisCache` and `AsyncRedisCache`; it was a no-op before.

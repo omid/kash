@@ -29,7 +29,11 @@ pub(super) fn gen_cache_static(input: &ItemFn, args: &MacroArgs) -> TokenStream 
     });
     let ttl = args.ttl.as_deref().map(|ttl| {
         let ttl = parse_expr(ttl, "ttl");
-        quote!(.time_to_live(core::time::Duration::from_secs(#ttl)))
+        // moka refuses a ttl over 1000 years, which is as good as forever
+        quote!(.time_to_live(::core::cmp::min(
+            ::core::time::Duration::from_secs(#ttl),
+            ::core::time::Duration::from_secs(1_000 * 365 * 24 * 3600),
+        )))
     });
     let name = args.name.as_ref().map(|name| quote!(.name(#name)));
     let policy = match args.eviction_policy.unwrap_or_default() {

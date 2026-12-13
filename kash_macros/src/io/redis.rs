@@ -20,6 +20,7 @@ pub(crate) fn kash(input: &ItemFn, args: &MacroArgs) -> proc_macro::TokenStream 
         ty,
         is_async,
         create,
+        build_error: quote!(::kash::stores::RedisCacheBuildError),
     };
     super::common::kash(input, args, &store)
 }
@@ -38,14 +39,17 @@ fn gen_create(
             quote!(Some(#ttl))
         },
     );
-    // the `:` keeps `FN` + `15` apart from `FN1` + `5`
-    let prefix = redis
-        .prefix_block
-        .clone()
-        .unwrap_or_else(|| format!("{{ \"{cache_ident}:\" }}"));
+    // the module path keeps same-named functions of different modules apart, and the `:` keeps
+    // `FN` + `15` apart from `FN1` + `5`
+    let prefix = redis.prefix_block.clone().unwrap_or_else(|| {
+        if args.name.is_some() {
+            format!("{{ \"{cache_ident}:\" }}")
+        } else {
+            format!("{{ concat!(module_path!(), \"::{cache_ident}:\") }}")
+        }
+    });
     let prefix = parse_str::<Block>(&prefix).expect("unable to parse prefix_block");
-    let error = format!("error constructing {store_ty} in #[kash] macro");
     quote! {
-        kash::#store_ty::new(#prefix, #ttl).build() #may_await .expect(#error)
+        ::kash::#store_ty::new(#prefix, #ttl).build() #may_await
     }
 }

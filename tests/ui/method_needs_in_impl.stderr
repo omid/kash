@@ -1,0 +1,7 @@
+error: methods taking `self` need `in_impl`, e.g. `#[kash(in_impl)]`
+ --> tests/ui/method_needs_in_impl.rs:6:5
+  |
+6 |     #[kash]
+  |     ^^^^^^^
+  |
+  = note: this error originates in the attribute macro `kash` (in Nightly builds, run with -Z macro-backtrace for more info)

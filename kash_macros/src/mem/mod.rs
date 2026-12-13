@@ -6,15 +6,20 @@ mod ty;
 
 use crate::common::macro_args::MacroArgs;
 use crate::common::no_cache_fn::gen_no_cache_fn;
-use crate::common::{get_input_names, get_input_types, make_cache_key_type};
+use crate::common::{bind_args, get_input_names, get_input_types, make_cache_key_type};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{ItemFn, Signature};
 
 pub(super) fn kash(input: &ItemFn, args: &MacroArgs) -> TokenStream {
-    let cache_static = ty::gen_cache_static(input, args);
     let no_cache_fn = gen_no_cache_fn(input);
+    // the generated fns take the original's arguments by name: see `bind_args`
+    let input = &ItemFn {
+        sig: bind_args(&input.sig),
+        ..input.clone()
+    };
+    let cache_static = ty::gen_cache_static(input, args);
     let prime_fn = prime_fn::gen_prime_fn(input, args);
     let cache_fn = cache_fn::gen_cache_fn(input, args);
     quote! {
